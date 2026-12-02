@@ -44,6 +44,8 @@ interface Operation {
   invoice_count: number;
   invoice_total: number;
   quantity_mt: number;
+  /** No weights on an order: the tonnage comes from the operation's invoices. */
+  quantity_from_invoices?: number;
   quantity_raw: number;
   quantity_unit?: string;
   invoice_amount_raw: number;
@@ -1106,7 +1108,10 @@ export default function OperationsPage() {
                           ? <span className="font-medium text-gray-900">{Number(op.quantity_raw).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {op.quantity_unit}</span>
                           : <span className="text-gray-400">—</span>)
                       : (op.quantity_mt > 0
-                          ? <span className="font-medium text-gray-900">{op.quantity_mt >= 1000 ? `${(op.quantity_mt / 1000).toFixed(2)}k` : op.quantity_mt.toFixed(2)} MT</span>
+                          ? <span className="font-medium text-gray-900" title={op.quantity_from_invoices ? 'From the invoices (no order lines with weights)' : undefined}>
+                              {op.quantity_mt >= 1000 ? `${(op.quantity_mt / 1000).toFixed(2)}k` : op.quantity_mt.toFixed(2)} MT
+                              {!!op.quantity_from_invoices && <span className="block text-[10px] font-normal text-gray-400">from invoices</span>}
+                            </span>
                           : <span className="text-gray-400">—</span>)
                     }
                   </td>

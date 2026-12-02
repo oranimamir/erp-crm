@@ -37,7 +37,7 @@ export const READ_COST_USD = 0.015;
 // Every uploaded customer invoice (generated ones are calculated, never read)
 const CANDIDATES = `
   SELECT i.id, i.invoice_number, i.amount, i.currency, i.fx_rate, i.eur_amount, i.invoice_date, i.status,
-    i.file_path, i.file_name, c.name AS customer_name,
+    i.file_path, i.file_name, i.quantity_mt, c.name AS customer_name,
     COALESCE(i.operation_id, (SELECT id FROM operations WHERE operation_number = i.our_ref LIMIT 1)) AS op_id
   FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id
   WHERE i.type = 'customer' AND i.status != 'cancelled'
@@ -194,8 +194,9 @@ export function startAmountCheck(opts: { onlyUnchecked?: boolean } = {}): { star
           const file = fs.readFileSync(found.abs);
           const hash = fileSha256(file);
           const wasCached = !!cachedCustomerInvoiceReading(hash);
-          const reading = await readCustomerInvoice(file);
+          const reading = await readCustomerInvoice(file, { needTonnage: true });
           if (!wasCached && reading) run.read++;
+          fillTonnage(inv, reading);
           const v = verdict(inv, reading);
           store(inv, hash, reading, v.status, v.message ? v.message : found.source !== 'invoice' ? `Read from the operation document ${found.name}` : null);
           if (v.status === 'differs' && clearCut(inv, reading)) {
@@ -266,9 +267,73 @@ export function keepAmountCheck(invoiceId: number): boolean {
 }
 
 /**
+ * An uploaded invoice with no tonnage typed takes the one read off its page
+ * (the product lines' quantity in metric tons) — never from a reading of
+ * another invoice number. Returns true when it was filled.
+ */
+function fillTonnage(inv: any, r: CustomerInvoiceReading | null): boolean {
+  if (inv.quantity_mt != null || !r?.quantity_mt || r.quantity_mt <= 0) return false;
+  if (r.invoice_number && !sameInvoiceNo(r.invoice_number, inv.invoice_number)) return false;
+  db.prepare(`UPDATE invoices SET quantity_mt = ?, updated_at = datetime('now') WHERE id = ? AND quantity_mt IS NULL`).run(r.quantity_mt, inv.id);
+  inv.quantity_mt = r.quantity_mt;
+  console.log(`[tonnage] ${inv.invoice_number}: ${r.quantity_mt} MT read off the invoice`);
+  return true;
+}
+
+// ── Tonnage of uploaded invoices (read once each) ───────────────────────────
+const tonnage = { running: false, total: 0, done: 0, filled: 0, stopped: null as string | null };
+
+export function tonnageFillState() { return { ...tonnage }; }
+
+/**
+ * Reads the tonnage off every uploaded customer invoice that has none typed
+ * (so operations without an order line still show their tons). Each invoice
+ * is tried once (`invoice_tonnage_reads`); a file read for the amount check is
+ * read again only if that reading was made before the tonnage was asked.
+ */
+export function startTonnageFill(): { started: boolean } {
+  if (tonnage.running || run.running) return { started: false };
+  db.exec(`CREATE TABLE IF NOT EXISTS invoice_tonnage_reads (
+    invoice_id INTEGER PRIMARY KEY, found REAL, message TEXT, tried_at TEXT NOT NULL DEFAULT (datetime('now')))`);
+  const tried = new Set((db.prepare('SELECT invoice_id FROM invoice_tonnage_reads').all() as any[]).map(r => r.invoice_id));
+  const candidates = (db.prepare(CANDIDATES).all() as any[]).filter(c => c.quantity_mt == null && !tried.has(c.id));
+  if (!candidates.length) return { started: false };
+  Object.assign(tonnage, { running: true, total: candidates.length, done: 0, filled: 0, stopped: null });
+  const note = (inv: any, found: number | null, message: string | null) =>
+    db.prepare('INSERT OR REPLACE INTO invoice_tonnage_reads (invoice_id, found, message) VALUES (?, ?, ?)').run(inv.id, found, message);
+  void (async () => {
+    try {
+      for (const inv of candidates) {
+        try {
+          const found = invoiceFileFor(inv);
+          if (!found) { note(inv, null, 'no file'); continue; }
+          const reading = await readCustomerInvoice(fs.readFileSync(found.abs), { needTonnage: true });
+          if (fillTonnage(inv, reading)) { tonnage.filled++; note(inv, reading!.quantity_mt ?? null, null); }
+          else note(inv, null, reading?.quantity_mt ? 'another invoice number' : 'no weight on the invoice');
+        } catch (err: any) {
+          if (err instanceof AiBudgetError) { tonnage.stopped = 'AI spending limit reached'; break; }
+          if (err?.message === 'NO_API_KEY' || err?.status === 401 || err?.status === 403) { tonnage.stopped = 'AI key missing or refused'; break; }
+          if (isCreditError(err)) { tonnage.stopped = 'AI account out of credit'; break; }
+          console.error('[tonnage] invoice', inv.id, err?.message || err);
+          note(inv, null, String(err?.message || 'Reading failed').slice(0, 200));
+        } finally {
+          tonnage.done++;
+        }
+      }
+    } finally {
+      tonnage.running = false;
+      db.saveToDisk();
+      console.log(`[tonnage] read ${tonnage.done} invoice(s), tonnage filled on ${tonnage.filled}${tonnage.stopped ? ` — stopped: ${tonnage.stopped}` : ''}`);
+    }
+  })();
+  return { started: true };
+}
+
+/**
  * At startup (a minute after, so it doesn't slow the boot): checks the uploaded
- * invoices never checked yet, correcting the clear-cut ones by itself. A file
- * read once is never paid for again.
+ * invoices never checked yet, correcting the clear-cut ones by itself, then
+ * reads the tonnage of uploaded invoices that have none. A file read once is
+ * never paid for again.
  */
 export function scheduleAmountCheck(): void {
   if (!process.env.ANTHROPIC_API_KEY) return;
@@ -280,5 +345,16 @@ export function scheduleAmountCheck(): void {
     } catch (err: any) {
       console.error('[amount-check] startup run failed:', err?.message || err);
     }
+    // The tonnage once the amount check is done (one AI run at a time)
+    const waitThenFill = () => {
+      if (run.running) { setTimeout(waitThenFill, 30_000); return; }
+      try {
+        const { started } = startTonnageFill();
+        if (started) console.log(`[tonnage] reading the tonnage of ${tonnage.total} uploaded customer invoice(s) without one`);
+      } catch (err: any) {
+        console.error('[tonnage] startup run failed:', err?.message || err);
+      }
+    };
+    waitThenFill();
   }, 60_000);
 }

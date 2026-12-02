@@ -34,12 +34,14 @@ export interface CustomerInvoiceReading {
   total: number | null;
   /** How far the parts are from the printed total (0 = they add up), null when it can't be checked */
   parts_gap: number | null;
+  /** Total quantity of the product lines in metric tons (null when not a weight / not printed). Absent on readings made before it was asked. */
+  quantity_mt?: number | null;
 }
 
 const SCHEMA = {
   type: 'object',
   required: ['invoice_number', 'invoice_date', 'due_date', 'currency', 'customer_name', 'po_number', 'notes',
-    'subtotal', 'freight', 'insurance', 'vat', 'other_charges', 'printed_total'],
+    'subtotal', 'freight', 'insurance', 'vat', 'other_charges', 'printed_total', 'quantity_mt'],
   properties: {
     invoice_number: { type: ['string', 'null'] },
     invoice_date: { type: ['string', 'null'], description: 'YYYY-MM-DD, the date the invoice was issued' },
@@ -54,6 +56,7 @@ const SCHEMA = {
     vat: { type: ['number', 'null'], description: 'VAT / tax amount, null when none is printed' },
     other_charges: { type: ['number', 'null'], description: 'Any other charge (positive) or discount (negative) added to the subtotal, null when none' },
     printed_total: { type: ['number', 'null'], description: 'The grand total / total due exactly as printed, null when the document prints no total' },
+    quantity_mt: { type: ['number', 'null'], description: 'Total quantity of all product lines converted to metric tons (kg ÷ 1000, lb ÷ 2204.62); null when the quantities are not weights (pieces, units) or none are printed' },
   },
 };
 
@@ -66,7 +69,8 @@ Look at the whole page, not only the line table:
 - printed_total is the final amount the customer must pay: it includes freight, insurance and tax. Never give the line amount or the subtotal as the total when a larger total is printed.
 - Copy every amount exactly as printed. A charge that is not printed is null, not 0.
 - European number format is common: "1.234,56" = 1234.56; "22,600" in a USD invoice is twenty-two thousand six hundred.
-- currency: the one printed with the amounts.`;
+- currency: the one printed with the amounts.
+- quantity_mt: add up the quantity of every product line and convert to metric tons (e.g. 20,000 KG → 20; 2 x 22 MT → 44). Ignore freight / insurance lines.`;
 
 const num = (v: unknown): number | null => (typeof v === 'number' && isFinite(v) ? Math.round(v * 100) / 100 : null);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -94,7 +98,8 @@ function parse(message: any): CustomerInvoiceReading | null {
     subtotal: num(x.subtotal), freight: num(x.freight), insurance: num(x.insurance), vat: num(x.vat),
     other_charges: num(x.other_charges), printed_total: num(x.printed_total),
   };
-  return { ...base, ...settleTotal(base) };
+  const mt = typeof x.quantity_mt === 'number' && isFinite(x.quantity_mt) && x.quantity_mt > 0 ? Math.round(x.quantity_mt * 1000) / 1000 : null;
+  return { ...base, ...settleTotal(base), quantity_mt: mt };
 }
 
 function imageType(file: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
@@ -121,11 +126,12 @@ export function cachedCustomerInvoiceReading(hash: string): CustomerInvoiceReadi
  * same file was read before. Returns null when the file can't be sent or the
  * answer can't be used; throws on API / budget errors.
  */
-export async function readCustomerInvoice(file: Buffer, opts: { force?: boolean } = {}): Promise<CustomerInvoiceReading | null> {
+export async function readCustomerInvoice(file: Buffer, opts: { force?: boolean; needTonnage?: boolean } = {}): Promise<CustomerInvoiceReading | null> {
   const hash = fileSha256(file);
   if (!opts.force) {
     const hit = cachedCustomerInvoiceReading(hash);
-    if (hit) return hit;
+    // A reading made before the tonnage was asked is read again when the tonnage is wanted
+    if (hit && !(opts.needTonnage && !('quantity_mt' in hit))) return hit;
   }
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('NO_API_KEY');
 

@@ -181,14 +181,23 @@ router.get('/', async (req: Request, res: Response) => {
       (SELECT COALESCE(SUM(CASE WHEN i.eur_amount IS NOT NULL THEN i.eur_amount WHEN UPPER(COALESCE(i.currency,'USD'))='EUR' THEN i.amount ELSE 0 END), 0) FROM invoices i WHERE i.operation_id = op.id) as invoice_eur_base,
       (SELECT COALESCE(SUM(CASE WHEN i.eur_amount IS NULL AND UPPER(COALESCE(i.currency,'USD'))!='EUR' THEN i.amount ELSE 0 END), 0) FROM invoices i WHERE i.operation_id = op.id) as invoice_fx_amount,
       (SELECT i.currency FROM invoices i WHERE i.eur_amount IS NULL AND UPPER(COALESCE(i.currency,'USD'))!='EUR' AND i.operation_id = op.id ORDER BY i.id LIMIT 1) as invoice_fx_currency,
-      (SELECT COALESCE(SUM(
+      -- The order's lines, else (no order / no weights on it) the tonnage of its customer invoices
+      COALESCE(NULLIF((SELECT COALESCE(SUM(
         CASE
           WHEN LOWER(oi.unit) IN ('mt', 'metric ton', 'metric tons', 'tonne', 'tonnes', 'tons', 'ton', 't') THEN oi.quantity
           WHEN LOWER(oi.unit) IN ('kg', 'kgs', 'kilogram', 'kilograms') THEN oi.quantity / 1000.0
           WHEN LOWER(oi.unit) IN ('lbs', 'lb', 'pound', 'pounds') THEN oi.quantity / 2204.6226218
           ELSE NULL
         END
-      ), 0) FROM order_items oi WHERE oi.order_id = op.order_id) as quantity_mt,
+      ), 0) FROM order_items oi WHERE oi.order_id = op.order_id), 0), (SELECT SUM(i.quantity_mt) FROM invoices i WHERE i.operation_id = op.id AND i.type = 'customer' AND i.status NOT IN ('cancelled', 'draft') AND i.quantity_mt > 0), 0) as quantity_mt,
+      CASE WHEN COALESCE((SELECT COALESCE(SUM(
+        CASE
+          WHEN LOWER(oi.unit) IN ('mt', 'metric ton', 'metric tons', 'tonne', 'tonnes', 'tons', 'ton', 't') THEN oi.quantity
+          WHEN LOWER(oi.unit) IN ('kg', 'kgs', 'kilogram', 'kilograms') THEN oi.quantity / 1000.0
+          WHEN LOWER(oi.unit) IN ('lbs', 'lb', 'pound', 'pounds') THEN oi.quantity / 2204.6226218
+          ELSE NULL
+        END
+      ), 0) FROM order_items oi WHERE oi.order_id = op.order_id), 0) = 0 AND (SELECT SUM(i.quantity_mt) FROM invoices i WHERE i.operation_id = op.id AND i.type = 'customer' AND i.status NOT IN ('cancelled', 'draft') AND i.quantity_mt > 0) IS NOT NULL THEN 1 ELSE 0 END as quantity_from_invoices,
       (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi WHERE oi.order_id = op.order_id) as quantity_raw,
       (SELECT oi.unit FROM order_items oi WHERE oi.order_id = op.order_id ORDER BY oi.id LIMIT 1) as quantity_unit,
       (SELECT COALESCE(SUM(i.amount), 0) FROM invoices i WHERE i.operation_id = op.id) as invoice_amount_raw,
@@ -215,13 +224,13 @@ router.get('/', async (req: Request, res: Response) => {
   // Totals across ALL matching operations (not just current page)
   const allForTotals = db.prepare(`
     SELECT op.id as op_id,
-      COALESCE((SELECT COALESCE(SUM(
+      COALESCE(NULLIF((SELECT COALESCE(SUM(
         CASE
           WHEN LOWER(oi.unit) IN ('mt','metric ton','metric tons','tonne','tonnes','tons','ton','t') THEN oi.quantity
           WHEN LOWER(oi.unit) IN ('kg','kgs','kilogram','kilograms') THEN oi.quantity/1000.0
           WHEN LOWER(oi.unit) IN ('lbs','lb','pound','pounds') THEN oi.quantity/2204.6226218
           ELSE NULL END
-      ), 0) FROM order_items oi WHERE oi.order_id = op.order_id), 0) as quantity_mt,
+      ), 0) FROM order_items oi WHERE oi.order_id = op.order_id), 0), (SELECT SUM(i.quantity_mt) FROM invoices i WHERE i.operation_id = op.id AND i.type = 'customer' AND i.status NOT IN ('cancelled', 'draft') AND i.quantity_mt > 0), 0) as quantity_mt,
       COALESCE((SELECT COALESCE(SUM(CASE WHEN i.eur_amount IS NOT NULL THEN i.eur_amount WHEN UPPER(COALESCE(i.currency,'USD'))='EUR' THEN i.amount ELSE 0 END), 0) FROM invoices i WHERE i.operation_id = op.id), 0) as invoice_eur_base,
       COALESCE((SELECT COALESCE(SUM(CASE WHEN i.eur_amount IS NULL AND UPPER(COALESCE(i.currency,'USD'))!='EUR' THEN i.amount ELSE 0 END), 0) FROM invoices i WHERE i.operation_id = op.id), 0) as invoice_fx_amount,
       (SELECT i.currency FROM invoices i WHERE i.eur_amount IS NULL AND UPPER(COALESCE(i.currency,'USD'))!='EUR' AND i.operation_id = op.id ORDER BY i.id LIMIT 1) as invoice_fx_currency,

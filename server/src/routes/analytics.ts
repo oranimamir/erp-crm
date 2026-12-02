@@ -716,6 +716,49 @@ router.get('/quantity', (req: Request, res: Response) => {
         product: String(r.description || ''), mt,
       });
     }
+    // Operations with no order — or an order without weights — count the tonnage
+    // of their customer invoices, by the operation's date (operation date, else
+    // order date, else the first invoice date)
+    const counted = new Set(lines.map(l => l.doc));
+    const ops = db.prepare(`
+      SELECT op.id, op.order_id, op.country, o.destination,
+        COALESCE(op.customer_id, (SELECT i.customer_id FROM invoices i WHERE i.operation_id = op.id AND i.type = 'customer' LIMIT 1)) AS customer_id,
+        COALESCE(op.operation_date, o.order_date,
+          (SELECT MIN(i.invoice_date) FROM invoices i WHERE i.operation_id = op.id AND i.type = 'customer'), date(op.created_at)) AS op_date
+      FROM operations op LEFT JOIN orders o ON o.id = op.order_id
+      WHERE (o.type IS NULL OR o.type = 'customer')
+    `).all() as any[];
+    for (const op of ops) {
+      if (!op.op_date || op.op_date < dateStart || op.op_date > dateEnd) continue;
+      if (customerId && Number(op.customer_id) !== customerId) continue;
+      // An order with weights is counted on its own (above, by its order date)
+      if (op.order_id && (counted.has(op.order_id) || (db.prepare('SELECT quantity, unit FROM order_items WHERE order_id = ?').all(op.order_id) as any[])
+        .some(it => (toMt(Number(it.quantity) || 0, it.unit) || 0) > 0))) continue;
+      const invs = db.prepare(`
+        SELECT i.quantity_mt, (SELECT d.data FROM invoice_documents d WHERE d.invoice_id = i.id AND d.status = 'final' ORDER BY d.id DESC LIMIT 1) AS doc_data
+        FROM invoices i WHERE i.operation_id = ? AND i.type = 'customer' AND i.status NOT IN ('cancelled', 'draft')
+      `).all(op.id) as any[];
+      const customer = op.customer_id ? db.prepare('SELECT name FROM customers WHERE id = ?').get(op.customer_id) as any : null;
+      const region = resolveCountry(op.country || op.destination) || 'Unknown';
+      for (const inv of invs) {
+        let items: { name: string; mt: number }[] = [];
+        if (inv.doc_data) {
+          try {
+            const d = JSON.parse(inv.doc_data);
+            items = (Array.isArray(d.items) ? d.items : [])
+              .map((it: any) => ({ name: String(it.commercial_name || ''), mt: toMt(Number(it.quantity) || 0, it.quantity_unit) }))
+              .filter((l: any) => l.mt != null && l.mt > 0);
+          } catch { /* corrupt → none */ }
+        }
+        if (!items.length && Number(inv.quantity_mt) > 0) items = [{ name: '', mt: Number(inv.quantity_mt) }];
+        for (const l of items) {
+          lines.push({
+            doc: -op.id, month: String(op.op_date).slice(0, 7), customer_id: op.customer_id ?? null, customer_name: customer?.name ?? null,
+            region, product: l.name, mt: l.mt,
+          });
+        }
+      }
+    }
   } else {
     // Per invoice: the lines of a generated invoice, else the invoice's own
     // tonnage shared over its operation's order lines. An invoice with a

@@ -293,6 +293,7 @@ export default function InvoiceFormPage({ embedded, invoiceId, operationId, onDo
         if (data.invoice_date && !prev.invoice_date) updated.invoice_date = data.invoice_date;
         if (data.due_date && !prev.due_date) updated.due_date = data.due_date;
         if (data.notes && !prev.notes) updated.notes = data.notes;
+        if (data.quantity_mt != null && !prev.quantity_mt.trim()) updated.quantity_mt = String(data.quantity_mt);
         if (data.type) {
           updated.type = data.type;
           if (data.customer_id) updated.customer_id = String(data.customer_id);

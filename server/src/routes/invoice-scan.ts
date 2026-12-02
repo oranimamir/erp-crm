@@ -161,7 +161,7 @@ router.post('/', upload.single('file'), async (req: Request, res: Response) => {
     // text layer misses); the text-only reading is the fallback
     let reading: CustomerInvoiceReading | null = null;
     try {
-      reading = await readCustomerInvoice(req.file.buffer);
+      reading = await readCustomerInvoice(req.file.buffer, { needTonnage: true });
     } catch (err: any) {
       if (err?.message === 'NO_API_KEY') throw err;
       console.warn('[invoice-scan] page reading failed, falling back to the text:', err instanceof AiBudgetError ? 'AI budget reached' : err?.message || err);
@@ -198,6 +198,8 @@ router.post('/', upload.single('file'), async (req: Request, res: Response) => {
         subtotal: reading.subtotal, freight: reading.freight, insurance: reading.insurance, vat: reading.vat,
         other_charges: reading.other_charges, parts_gap: reading.parts_gap,
       } : {}),
+      // Total quantity of the lines in metric tons, when they are weights
+      quantity_mt: reading?.quantity_mt ?? null,
       ...entityMatch,
     };
 
