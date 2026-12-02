@@ -19,18 +19,20 @@ function savePicks(picks: Picks) {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(picks)); } catch { /* not remembered */ }
 }
 
-async function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
+/**
+ * Opens a signed 5-minute link as a normal browser download: a large ZIP
+ * streams to disk with the browser's own progress bar (it used to be held in
+ * the page's memory first, which failed on big backups).
+ */
+async function startDownload(body: Record<string, unknown>) {
+  const { data } = await api.post('/backup/download-link', body);
   const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
+  a.href = data.url;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
 }
-
-const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 
 export default function BackupDownloadPicker() {
   const { addToast } = useToast();
@@ -67,11 +69,10 @@ export default function BackupDownloadPicker() {
   async function downloadFull() {
     setBusy('full');
     try {
-      const res = await api.get('/backup', { responseType: 'blob' });
-      await saveBlob(res.data, `erp-backup-${stamp()}.zip`);
-      addToast('Backup downloaded', 'success');
-    } catch {
-      addToast('Failed to download the backup', 'error');
+      await startDownload({ full: true });
+      addToast('Download started — your browser shows the progress (a full backup can take a few minutes)', 'success');
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to start the download', 'error');
     } finally {
       setBusy(null);
     }
@@ -81,13 +82,10 @@ export default function BackupDownloadPicker() {
     if (!chosen.length) return;
     setBusy('custom');
     try {
-      const res = await api.post('/backup/custom', {
-        parts: chosen.map(p => ({ part: p.key, files: p.has_files ? pickOf(p.key).files : true })),
-      }, { responseType: 'blob' });
-      await saveBlob(res.data, `erp-backup-custom-${stamp()}.zip`);
-      addToast('Backup downloaded', 'success');
-    } catch {
-      addToast('Failed to download the backup', 'error');
+      await startDownload({ parts: chosen.map(p => ({ part: p.key, files: p.has_files ? pickOf(p.key).files : true })) });
+      addToast('Download started — your browser shows the progress', 'success');
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to start the download', 'error');
     } finally {
       setBusy(null);
     }

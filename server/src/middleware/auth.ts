@@ -98,3 +98,23 @@ export function otpChallengeValid(challenge: unknown, userId: unknown): boolean 
     return false;
   }
 }
+
+/**
+ * A 5-minute link to download a backup ZIP in the browser itself (a plain
+ * link, so the file streams to disk with the browser's progress bar instead
+ * of being held in memory). Carries what to download; never a session (it has
+ * a `purpose`), and the user is re-checked as an admin when it is used.
+ */
+export function generateDownloadToken(userId: number, what: unknown): string {
+  return jwt.sign({ purpose: 'backup-download', dl_user: userId, what }, JWT_SECRET, { expiresIn: '5m', algorithm: 'HS256' });
+}
+
+export function readDownloadToken(token: unknown): { userId: number; what: any } | null {
+  if (typeof token !== 'string' || !token) return null;
+  try {
+    const d = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as any;
+    return d?.purpose === 'backup-download' && Number.isInteger(Number(d.dl_user)) ? { userId: Number(d.dl_user), what: d.what } : null;
+  } catch {
+    return null;
+  }
+}

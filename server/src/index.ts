@@ -46,7 +46,7 @@ import technologyOperationRoutes from './routes/technology-operations.js';
 import purchaseOperationRoutes from './routes/purchase-operations.js';
 import analyticsRoutes from './routes/analytics.js';
 import packagingRoutes from './routes/packaging.js';
-import backupRoutes from './routes/backup.js';
+import backupRoutes, { backupDownloadByLink } from './routes/backup.js';
 import warehouseStockRoutes from './routes/warehouse-stock.js';
 import notificationRoutes from './routes/notifications.js';
 import demoExpenseRoutes, { backfillDemoInvoicesFx, backfillDemoInvoicesHash } from './routes/demo-expenses.js';
@@ -286,6 +286,8 @@ app.use('/api/technology-operations', authenticateToken, technologyOperationRout
 app.use('/api/purchase-operations', authenticateToken, purchaseOperationRoutes);
 app.use('/api/analytics', authenticateToken, analyticsRoutes);
 app.use('/api/packaging', authenticateToken, packagingRoutes);
+// A signed 5-minute link (no session header — the browser opens it itself)
+app.get('/api/backup-download/:token', backupDownloadByLink);
 app.use('/api/backup', authenticateToken, backupRoutes);
 app.use('/api/settings', authenticateToken, settingsRoutes);
 app.use('/api/warehouse-stock', authenticateToken, warehouseStockRoutes);

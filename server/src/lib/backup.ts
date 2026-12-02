@@ -567,8 +567,12 @@ export async function createCustomArchive(output: NodeJS.WritableStream, picks: 
     output.on('finish', resolve);
   });
   archive.pipe(output);
+  // A file that can't be read is skipped (logged), never the end of the download
+  archive.on('warning', (err: any) => console.warn('[Backup] skipped in the custom ZIP:', err?.message || err));
+  const readable = (full: string) => { try { return fs.statSync(full).isFile(); } catch { return false; } };
 
   for (const { part, files } of picks) {
+   try {
     if (part === 'database') {
       try { (db as any).saveToDisk?.(); } catch { /* the file on disk is still the last save */ }
       if (fs.existsSync(dbPath)) archive.file(dbPath, { name: 'Database/erp.db' });
@@ -579,17 +583,22 @@ export async function createCustomArchive(output: NodeJS.WritableStream, picks: 
     } else if (part === 'operations') {
       const rows = operationRows();
       archive.append(await operationsOverview(rows), { name: 'Operations/Operations overview.xlsx' });
-      if (files) for (const f of operationFiles(rows).flat()) archive.file(f.full, { name: f.name });
+      if (files) for (const f of operationFiles(rows).flat()) { if (readable(f.full)) archive.file(f.full, { name: f.name }); }
     } else if (BACKUP_TABS.includes(part)) {
       const content = tabContent(part);
       archive.append(await tabWorkbook(content.sheets), { name: `${content.folder}/${content.folder}.xlsx` });
       if (files) {
         for (const f of content.files) {
           if (f.buffer) archive.append(f.buffer, { name: f.name });
-          else if (f.full) archive.file(f.full, { name: f.name });
+          else if (f.full && readable(f.full)) archive.file(f.full, { name: f.name });
         }
       }
     }
+   } catch (err: any) {
+    // One part failing doesn't lose the others: its folder says what went wrong
+    console.error(`[Backup] custom part ${part} failed:`, err);
+    archive.append(`This part could not be built: ${err?.message || err}\n`, { name: `${BACKUP_PART_LABELS[part] || part}/ERROR.txt` });
+   }
   }
 
   archive.finalize();

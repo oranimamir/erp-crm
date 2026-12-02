@@ -8,6 +8,7 @@ import {
 } from '../lib/backup.js';
 import { buildCronExpr, startBackupScheduler, BackupSchedule } from '../lib/backup-scheduler.js';
 import db from '../database.js';
+import { generateDownloadToken, readDownloadToken } from '../middleware/auth.js';
 import {
   BACKUP_PARTS, BACKUP_TIMEZONE, getBackupEmailSettings, getLastBackupEmail,
   normalizeBackupEmailSettings, saveBackupEmailSettings, sendBackupEmail,
@@ -43,18 +44,69 @@ router.get('/parts', (req: Request, res: Response) => {
   })));
 });
 
-// POST /api/backup/custom {parts: [{part, files}]} — stream a ZIP of just the ticked parts
-router.post('/custom', async (req: Request, res: Response) => {
-  if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
-  const raw = Array.isArray(req.body?.parts) ? req.body.parts : [];
+/** The ticked parts, checked against the known ones (duplicates dropped). */
+function parsePicks(raw: unknown): BackupPick[] {
   const seen = new Set<string>();
   const picks: BackupPick[] = [];
-  for (const p of raw) {
+  for (const p of Array.isArray(raw) ? raw : []) {
     const part = typeof p?.part === 'string' ? p.part : '';
     if (!Object.hasOwn(BACKUP_PART_LABELS, part) || seen.has(part)) continue;
     seen.add(part);
     picks.push({ part: part as BackupPart, files: p.files !== false });
   }
+  return picks;
+}
+
+// POST /api/backup/download-link {full: true} | {parts: [{part, files}]} → {url}
+// A 5-minute link the browser opens itself, so a large ZIP streams to disk
+// (with the browser's own progress) instead of being held in the page's memory.
+router.post('/download-link', (req: Request, res: Response) => {
+  if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
+  let what: any;
+  if (req.body?.full === true) what = { full: true };
+  else {
+    const picks = parsePicks(req.body?.parts);
+    if (!picks.length) { res.status(400).json({ error: 'Choose at least one part to download' }); return; }
+    what = { parts: picks };
+  }
+  res.json({ url: `/api/backup-download/${generateDownloadToken(req.user!.userId, what)}` });
+});
+
+/**
+ * GET /api/backup-download/:token — mounted WITHOUT the session check (the
+ * browser opens it as a plain link): the signed token says who and what; the
+ * user must still exist and be an admin.
+ */
+export async function backupDownloadByLink(req: Request, res: Response): Promise<void> {
+  const t = readDownloadToken(req.params.token);
+  const user = t ? db.prepare('SELECT id, role FROM users WHERE id = ?').get(t.userId) as any : null;
+  if (!t || !user || user.role !== 'admin') {
+    res.status(403).type('text/plain').send('This download link has expired or is not allowed. Go back to Settings → Backup and try again.');
+    return;
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  try {
+    res.setHeader('Content-Type', 'application/zip');
+    if (t.what?.full) {
+      res.setHeader('Content-Disposition', `attachment; filename="erp-backup-${timestamp}.zip"`);
+      await createBackupArchive(res);
+    } else {
+      const picks = parsePicks(t.what?.parts);
+      if (!picks.length) { res.status(400).type('text/plain').send('Nothing to download'); return; }
+      res.setHeader('Content-Disposition', `attachment; filename="erp-backup-custom-${timestamp}.zip"`);
+      await createCustomArchive(res, picks);
+    }
+  } catch (err) {
+    console.error('[Backup] Download by link failed:', err);
+    if (!res.headersSent) res.status(500).type('text/plain').send('Failed to create the backup');
+    else res.end();
+  }
+}
+
+// POST /api/backup/custom {parts: [{part, files}]} — stream a ZIP of just the ticked parts
+router.post('/custom', async (req: Request, res: Response) => {
+  if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
+  const picks = parsePicks(req.body?.parts);
   if (!picks.length) { res.status(400).json({ error: 'Choose at least one part to download' }); return; }
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
