@@ -22,6 +22,54 @@ function lastKnownRate(currency: string): number | undefined {
   return found;
 }
 
+/** The EUR rate from the services, in order: Frankfurter (two hosts), then open.er-api (latest only — approximate for a past date). */
+async function fetchFromServices(currency: string, date: string): Promise<number> {
+  const path = date === 'latest' ? 'latest' : date;
+  const tries: Array<() => Promise<number>> = [
+    () => fetchRate(`https://api.frankfurter.app/${path}?from=${currency}&to=EUR`),
+    () => fetchRate(`https://api.frankfurter.dev/v1/${path}?from=${currency}&to=EUR`),
+    async () => {
+      const r = await fetch(`https://open.er-api.com/v6/latest/${currency}`, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json() as any;
+      const rate = d?.rates?.EUR;
+      if (typeof rate !== 'number' || !(rate > 0)) throw new Error('No EUR rate in response');
+      return rate;
+    },
+  ];
+  let last: unknown;
+  for (const t of tries) {
+    try { return await t(); } catch (err) { last = err; }
+  }
+  throw last;
+}
+
+/** The rate, or null when no service answers and none was seen before (never a made-up 1.0). */
+export async function getEurRateOrNull(currency: string, date: string): Promise<number | null> {
+  currency = String(currency || '').trim().toUpperCase();
+  if (currency === 'EUR') return 1.0;
+  if (!/^[A-Z]{3}$/.test(currency)) return null;
+  if (date !== 'latest' && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+    const d = String(date || '').slice(0, 10);
+    date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : 'latest';
+  }
+  if (date === 'latest') {
+    const cached = latestCache.get(currency);
+    if (cached && Date.now() - cached.fetchedAt < LATEST_TTL_MS) return cached.rate;
+  } else if (cache.has(`${currency}-${date}`)) {
+    return cache.get(`${currency}-${date}`)!;
+  }
+  try {
+    const rate = await fetchFromServices(currency, date);
+    if (date === 'latest') latestCache.set(currency, { rate, fetchedAt: Date.now() });
+    else cache.set(`${currency}-${date}`, rate);
+    return rate;
+  } catch (err) {
+    console.warn(`FX rate fetch failed for ${currency} on ${date}:`, (err as any)?.message || err);
+    return lastKnownRate(currency) ?? null;
+  }
+}
+
 /**
  * Fetch EUR exchange rate for a given currency on a given date.
  * Uses the Frankfurter API (https://api.frankfurter.app).
@@ -34,41 +82,6 @@ function lastKnownRate(currency: string): number | undefined {
  * @returns EUR rate (e.g. 0.92 means 1 USD = 0.92 EUR)
  */
 export async function getEurRate(currency: string, date: string): Promise<number> {
-  currency = String(currency || '').trim().toUpperCase();
-  if (currency === 'EUR') return 1.0;
-  if (!/^[A-Z]{3}$/.test(currency)) {
-    console.warn(`FX rate requested for invalid currency "${currency}"`);
-    return 1.0;
-  }
-
-  if (date !== 'latest' && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
-    // Anything that isn't a plain date (e.g. a full timestamp) is trimmed to one, else latest
-    const d = String(date || '').slice(0, 10);
-    date = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : 'latest';
-  }
-
-  if (date === 'latest') {
-    const cached = latestCache.get(currency);
-    if (cached && Date.now() - cached.fetchedAt < LATEST_TTL_MS) return cached.rate;
-    try {
-      const rate = await fetchRate(`https://api.frankfurter.app/latest?from=${currency}&to=EUR`);
-      latestCache.set(currency, { rate, fetchedAt: Date.now() });
-      return rate;
-    } catch (err) {
-      console.warn(`FX rate fetch failed for ${currency} latest:`, err);
-      return lastKnownRate(currency) ?? 1.0;
-    }
-  }
-
-  const key = `${currency}-${date}`;
-  if (cache.has(key)) return cache.get(key)!;
-
-  try {
-    const rate = await fetchRate(`https://api.frankfurter.app/${date}?from=${currency}&to=EUR`);
-    cache.set(key, rate);
-    return rate;
-  } catch (err) {
-    console.warn(`FX rate fetch failed for ${currency} on ${date}:`, err);
-    return lastKnownRate(currency) ?? 1.0;
-  }
+  // Older callers expect a number: 1.0 when no rate can be had (they treat 1.0 as "unknown")
+  return (await getEurRateOrNull(currency, date)) ?? 1.0;
 }

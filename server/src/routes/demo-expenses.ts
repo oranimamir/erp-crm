@@ -100,7 +100,8 @@ export async function backfillDemoInvoicesFx(): Promise<{ scanned: number; updat
   const rows = db.prepare(`
     SELECT id, amount, vat_amount, currency, issue_date
     FROM demo_invoices
-    WHERE UPPER(COALESCE(currency,'EUR')) != 'EUR' AND eur_amount IS NULL
+    -- No EUR value yet, or one taken 1:1 when a rate lookup failed
+    WHERE UPPER(COALESCE(currency,'EUR')) != 'EUR' AND (eur_amount IS NULL OR fx_rate = 1)
   `).all() as any[];
   if (rows.length === 0) return { scanned: 0, updated: 0, failed: 0 };
   let updated = 0, failed = 0;

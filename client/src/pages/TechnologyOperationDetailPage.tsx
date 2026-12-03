@@ -78,6 +78,11 @@ type ExpenseDraft = {
 const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'DKK', 'SEK', 'NOK', 'PLN', 'CNY', 'JPY'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const monthLabel = (key: string) => key === 'none' ? 'No date' : `${MONTHS[Number(key.slice(5, 7)) - 1]} ${key.slice(0, 4)}`;
+/** An expense's EUR value: its converted amount, the net when it is in EUR, else null (no rate — never the foreign figure as euros). */
+const eurOfExpense = (e: { eur_amount: number | null; net_amount: number; currency: string }): number | null =>
+  e.eur_amount != null ? Number(e.eur_amount) : String(e.currency || 'EUR').toUpperCase() === 'EUR' ? Number(e.net_amount) || 0 : null;
+const sumEur = (list: Array<{ eur_amount: number | null; net_amount: number; currency: string }>) =>
+  list.reduce((t, e) => t + (eurOfExpense(e) ?? 0), 0);
 const money = (n: number | null | undefined) =>
   n == null ? '' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const cellInput = 'w-full rounded border border-gray-300 px-1.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary-500';
@@ -384,8 +389,9 @@ export default function TechnologyOperationDetailPage() {
   }));
   const valueOf = (e: Expense) => e.invoice_document_id ? `doc:${e.invoice_document_id}` : e.billed_invoice_id ? `inv:${e.billed_invoice_id}` : 'none';
   const allTicked = uninvoiced.length > 0 && uninvoiced.every(e => selected.has(e.id));
-  const totalEur = op.expenses.reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
-  const selectedEur = op.expenses.filter(e => selected.has(e.id)).reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
+  const totalEur = sumEur(op.expenses);
+  const selectedEur = sumEur(op.expenses.filter(e => selected.has(e.id)));
+  const noRate = op.expenses.filter(e => eurOfExpense(e) == null).length;
   const dash = <span className="text-gray-300">—</span>;
   // Expenses by month, oldest first; undated ones last
   const byMonth: Array<[string, Expense[]]> = (() => {
@@ -538,7 +544,7 @@ export default function TechnologyOperationDetailPage() {
                     <td colSpan={10} className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
                       {monthLabel(month)} <span className="font-normal normal-case text-gray-400">· {list.length} expense{list.length === 1 ? '' : 's'}</span>
                     </td>
-                    <td className="px-2 py-1.5 text-right text-[11px] font-semibold text-gray-600 whitespace-nowrap">€{money(list.reduce((t, x) => t + (x.eur_amount ?? x.net_amount ?? 0), 0))}</td>
+                    <td className="px-2 py-1.5 text-right text-[11px] font-semibold text-gray-600 whitespace-nowrap">€{money(sumEur(list))}{list.some(x => eurOfExpense(x) == null) && <span className="text-amber-600" title="Some expenses have no exchange rate yet — not counted"> *</span>}</td>
                     <td colSpan={2} />
                   </tr>,
                   ...list.map(e => (
@@ -623,7 +629,10 @@ export default function TechnologyOperationDetailPage() {
               {op.expenses.length > 0 && (
                 <tfoot>
                   <tr className="border-t border-gray-200 font-semibold text-gray-900">
-                    <td colSpan={10} className="px-2 py-2 text-right">Total (EUR)</td>
+                    <td colSpan={10} className="px-2 py-2 text-right">
+                      {noRate > 0 && <span className="mr-3 text-xs font-normal text-amber-600">{noRate} without an exchange rate yet — not counted</span>}
+                      Total (EUR)
+                    </td>
                     <td className="px-2 py-2 text-right whitespace-nowrap">€{money(totalEur)}</td>
                     <td colSpan={2} />
                   </tr>

@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import db from '../database.js';
 import { isEntityCode } from '../lib/companyEntity.js';
 import { notifyAdmin } from '../lib/notify.js';
-import { getEurRate } from '../lib/fx.js';
+import { getEurRateOrNull } from '../lib/fx.js';
 import { archiveStored, archivedBy } from '../lib/archive.js';
 import { AiBudgetError } from '../lib/aiBudget.js';
 import { readSupplierInvoice, isCreditError, invoiceReaderConfigured, isPdf, pdfText } from '../lib/supplierInvoiceReader.js';
@@ -74,7 +74,8 @@ function numberTaken(number: string, exceptId?: number): boolean {
 
 const SELECT = `
   SELECT t.*, c.name AS customer_name,
-    (SELECT COALESCE(SUM(COALESCE(e.eur_amount, e.net_amount)), 0) FROM technology_expenses e WHERE e.to_id = t.id) AS expenses_eur,
+    (SELECT COALESCE(SUM(COALESCE(e.eur_amount, CASE WHEN UPPER(COALESCE(e.currency, 'EUR')) = 'EUR' THEN e.net_amount END, 0)), 0) FROM technology_expenses e WHERE e.to_id = t.id) AS expenses_eur,
+    (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id AND e.eur_amount IS NULL AND UPPER(COALESCE(e.currency, 'EUR')) != 'EUR') AS expenses_without_rate,
     (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id) AS expense_count,
     (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id AND e.invoice_document_id IS NULL AND e.billed_invoice_id IS NULL) AS uninvoiced_count,
     (SELECT COALESCE(SUM(COALESCE(i.eur_amount, i.amount)), 0) FROM invoices i WHERE i.technology_operation_id = t.id) AS invoiced_eur
@@ -156,8 +157,10 @@ router.get('/next-number', (req: Request, res: Response) => {
   res.json({ to_number: nextTechnologyNumber(entity, yearOf(req.query.date as string)) });
 });
 
-router.get('/:id', (req: Request, res: Response) => {
+router.get('/:id', async (req: Request, res: Response) => {
   syncProjectExpenses();
+  // Expenses in another currency without a real EUR value get one (rate of their date)
+  try { await repairExpenseFx(Number(req.params.id)); } catch (err: any) { console.warn('[technology] FX repair failed:', err?.message || err); }
   const row = detail(req.params.id as string);
   if (!row) { res.status(404).json({ error: 'Technology operation not found' }); return; }
   res.json(row);
@@ -302,10 +305,47 @@ const numOrNull = (v: unknown): number | null => {
 /** EUR value of the net amount on the expense date (null when the rate is unavailable). */
 async function eurOf(net: number, currency: string, date: string | null): Promise<{ fx_rate: number | null; eur_amount: number | null }> {
   if (currency === 'EUR') return { fx_rate: 1, eur_amount: round2(net) };
-  try {
-    const rate = await getEurRate(currency, date || todayISO());
-    return { fx_rate: rate, eur_amount: round2(net * rate) };
-  } catch { return { fx_rate: null, eur_amount: null }; }
+  // Never a made-up rate of 1: no rate → no EUR value (shown as "?" and left out of the EUR totals)
+  const rate = await getEurRateOrNull(currency, date || todayISO());
+  return rate ? { fx_rate: rate, eur_amount: round2(net * rate) } : { fx_rate: null, eur_amount: null };
+}
+
+/**
+ * Expenses in another currency whose EUR value is missing or was taken 1:1
+ * (an exchange-rate lookup that failed used to give 1.0 — 3,182 KRW showed as
+ * €3,182): the rate of the expense date is fetched again and the EUR value
+ * redone. Project expenses are corrected at their supplier invoice too.
+ * Returns how many were fixed.
+ */
+export async function repairExpenseFx(toId?: number): Promise<number> {
+  const rows = db.prepare(`
+    SELECT id, to_id, demo_invoice_id, net_amount, vat_amount, currency, expense_date, fx_rate, eur_amount FROM technology_expenses
+    WHERE UPPER(COALESCE(currency, 'EUR')) != 'EUR' ${toId ? 'AND to_id = ?' : ''}
+      AND (eur_amount IS NULL OR fx_rate IS NULL OR fx_rate = 1 OR (net_amount != 0 AND ABS(eur_amount - net_amount) < 0.005))
+  `).all(...(toId ? [toId] : [])) as any[];
+  let fixed = 0;
+  for (const e of rows) {
+    const cur = String(e.currency).toUpperCase();
+    const rate = await getEurRateOrNull(cur, e.expense_date || todayISO());
+    if (!rate || rate === 1) {
+      // No rate to be had now: a 1:1 value is known to be wrong — cleared (shown "?", out of the totals) until one is
+      if (e.eur_amount != null && (Number(e.fx_rate) === 1 || Math.abs(Number(e.eur_amount) - Number(e.net_amount)) < 0.005)) {
+        db.prepare('UPDATE technology_expenses SET fx_rate = NULL, eur_amount = NULL WHERE id = ?').run(e.id);
+        if (e.demo_invoice_id) db.prepare('UPDATE demo_invoices SET fx_rate = NULL, eur_amount = NULL, vat_eur_amount = NULL WHERE id = ? AND fx_rate = 1').run(e.demo_invoice_id);
+        fixed++;
+      }
+      continue;
+    }
+    const eur = round2((Number(e.net_amount) || 0) * rate);
+    db.prepare('UPDATE technology_expenses SET fx_rate = ?, eur_amount = ? WHERE id = ?').run(rate, eur, e.id);
+    if (e.demo_invoice_id) {
+      db.prepare('UPDATE demo_invoices SET fx_rate = ?, eur_amount = ?, vat_eur_amount = ? WHERE id = ? AND UPPER(COALESCE(currency, \'EUR\')) = ?')
+        .run(rate, eur, round2((Number(e.vat_amount) || 0) * rate), e.demo_invoice_id, cur);
+    }
+    fixed++;
+  }
+  if (fixed) { db.saveToDisk(); console.log(`[technology] EUR value redone on ${fixed} expense(s) in another currency`); }
+  return fixed;
 }
 
 let creditOutUntil = 0;

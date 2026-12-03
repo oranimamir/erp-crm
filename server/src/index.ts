@@ -42,7 +42,7 @@ import invoiceGenerateRoutes from './routes/invoice-generate.js';
 import invoiceTemplateRoutes from './routes/invoice-template.js';
 import operationRoutes from './routes/operations.js';
 import nonCommercialOperationRoutes from './routes/non-commercial-operations.js';
-import technologyOperationRoutes from './routes/technology-operations.js';
+import technologyOperationRoutes, { repairExpenseFx } from './routes/technology-operations.js';
 import purchaseOperationRoutes from './routes/purchase-operations.js';
 import analyticsRoutes from './routes/analytics.js';
 import packagingRoutes from './routes/packaging.js';
@@ -354,6 +354,8 @@ const server = app.listen(PORT, () => {
     .then(() => db.saveToDisk())
     .then(() => scheduleAmountCheck())
     .catch((err: any) => console.warn('[startup] Recorded-invoice backfill skipped:', err?.message || err));
+  // Technology expenses in another currency stored without a real EUR value (a failed rate lookup gave 1:1) get one
+  setTimeout(() => { repairExpenseFx().catch((err: any) => console.warn('[technology] FX repair failed:', err?.message || err)); }, 90_000);
   // Fire-and-forget: normalize any non-EUR demo invoices that still
   // lack an eur_amount (e.g. uploaded before the multi-currency fix).
   backfillDemoInvoicesFx()

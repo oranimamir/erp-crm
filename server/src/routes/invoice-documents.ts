@@ -21,7 +21,7 @@ import {
   type DocumentData,
 } from '../lib/document-pdf.js';
 import { normalizeLayout, SAMPLE_INVOICE_LAYOUT, SAMPLE_INVOICE_TERMS, TECHNOLOGY_INVOICE_LAYOUT } from '../lib/invoiceLayout.js';
-import { getEurRate } from '../lib/fx.js';
+import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
 import { refreshEstimatedPaymentDate } from '../lib/paymentTerms.js';
 import { deletePackingListsForInvoice } from './packing-lists.js';
 import {
@@ -740,9 +740,9 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
     let note = '';
     if (from !== currency) {
       let eur: number | null = e.eur_amount != null ? Number(e.eur_amount) : null;
-      if (eur == null) { try { eur = net * await getEurRate(from, e.expense_date || today); } catch { eur = null; } }
+      if (eur == null) { const r = await getEurRateOrNull(from, e.expense_date || today); eur = r ? net * r : null; }
       if (eur != null && currency !== 'EUR') {
-        try { invoiceRate = invoiceRate ?? await getEurRate(currency, today); } catch { invoiceRate = null; }
+        invoiceRate = invoiceRate ?? await getEurRateOrNull(currency, today);
         eur = invoiceRate ? eur / invoiceRate : null;
       }
       if (eur != null) {
