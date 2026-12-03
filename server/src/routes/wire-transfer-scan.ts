@@ -3,6 +3,7 @@ import multer from 'multer';
 import Anthropic from '@anthropic-ai/sdk';
 // @ts-ignore — import lib directly to avoid pdf-parse's debug-mode crash in ESM
 import pdfParse from 'pdf-parse/lib/pdf-parse.js';
+import { readWireTransfer } from '../lib/wireReader.js';
 
 const router = Router();
 
@@ -76,7 +77,7 @@ async function extractWithClaude(file: Express.Multer.File): Promise<{ data: Rec
     rawText = text.slice(0, 4000);
 
     response = await client.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
+      model: 'claude-sonnet-5-5',
       max_tokens: 1024,
       messages: [
         {
@@ -90,7 +91,7 @@ async function extractWithClaude(file: Express.Multer.File): Promise<{ data: Rec
     const mediaType = getMediaType(file.originalname);
 
     response = await client.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
+      model: 'claude-sonnet-5-5',
       max_tokens: 1024,
       messages: [
         {
@@ -137,6 +138,15 @@ router.post('/', upload.single('file'), async (req: Request, res: Response) => {
       return;
     }
 
+    // The page itself is read (scanned PDFs and images included); the older
+    // text-only reading is the fallback
+    let page: Awaited<ReturnType<typeof readWireTransfer>> = null;
+    try { page = await readWireTransfer(req.file.buffer); }
+    catch (err: any) {
+      if (err?.message === 'NO_API_KEY') throw err;
+      console.warn('[wire-scan] page reading failed, falling back to the text:', err?.message || err);
+    }
+    if (page) { res.json(page); return; }
     const { data: extracted, rawText } = await extractWithClaude(req.file);
 
     const references = Array.isArray(extracted.references)

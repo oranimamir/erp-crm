@@ -500,7 +500,8 @@ export async function buildDocumentPdf(kind: DocumentKind, data: DocumentData): 
   y = drawOriginBlock(doc, data, y);
   drawFooterBlocks(doc, layout, data, y + 16);
   if (kind === 'purchase_order' && data.signature?.name) drawSignature(doc, data.signature, Math.max(doc.y, y) + 18);
-  stampPageNumbers(doc);
+  // "DRAFT" across every page of a draft (invoice drafts, previews before generating)
+  stampPageNumbers(doc, data.watermark);
 
   doc.end();
   return done;

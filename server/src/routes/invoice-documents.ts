@@ -866,7 +866,9 @@ router.get('/:id', (req: Request, res: Response) => {
 
 router.post('/preview', async (req: Request, res: Response) => {
   try {
-    const pdf = await buildDocumentPdf('invoice', applyEntityBank((req.body?.data || {}) as DocumentData));
+    // Not generated yet (or edits not regenerated): the preview says DRAFT too
+    const data = { ...(req.body?.data || {}), ...(req.body?.draft ? { watermark: 'DRAFT' } : {}) };
+    const pdf = await buildDocumentPdf('invoice', applyEntityBank(data as DocumentData));
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'inline; filename="invoice-preview.pdf"');
     res.send(pdf);
@@ -1136,10 +1138,28 @@ router.put('/:id', async (req: Request, res: Response) => {
 
 // ── Download ──────────────────────────────────────────────────────────────
 
-router.get('/:id/pdf', (req: Request, res: Response) => {
+router.get('/:id/pdf', async (req: Request, res: Response) => {
   const row = db.prepare('SELECT * FROM invoice_documents WHERE id = ?').get(Number(req.params.id)) as any;
-  if (row?.status === 'draft') { res.status(400).json({ error: 'Generate the invoice first' }); return; }
-  if (!row?.file_path) { res.status(404).json({ error: 'Invoice not found' }); return; }
+  if (!row) { res.status(404).json({ error: 'Invoice not found' }); return; }
+  // A draft (or the edits pending on a generated invoice, ?version=draft) is
+  // rendered from the saved form, watermarked DRAFT across every page — never filed
+  const pendingEdits = row.status !== 'draft' && row.draft_data && req.query.version === 'draft';
+  if (row.status === 'draft' || pendingEdits) {
+    let data: any = {};
+    try { data = JSON.parse(pendingEdits ? row.draft_data : row.data) || {}; } catch { /* empty form */ }
+    try {
+      const pdf = await buildDocumentPdf('invoice', applyEntityBank({ ...data, watermark: 'DRAFT' } as DocumentData));
+      const stem = String(data.doc_number || row.invoice_number || 'invoice').replace(/[^A-Za-z0-9._-]+/g, '-');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${stem}-DRAFT.pdf"`);
+      res.send(pdf);
+    } catch (err: any) {
+      console.error('[invoice-documents] draft PDF failed:', err?.message || err);
+      res.status(500).json({ error: 'Failed to render the draft' });
+    }
+    return;
+  }
+  if (!row.file_path) { res.status(404).json({ error: 'Invoice not found' }); return; }
 
   const filePath = path.join(docsDir, row.file_path);
   if (!fs.existsSync(filePath)) { res.status(404).json({ error: 'File not found' }); return; }

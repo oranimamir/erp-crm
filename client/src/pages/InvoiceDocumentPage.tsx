@@ -439,7 +439,9 @@ export default function InvoiceDocumentPage() {
   async function handlePreview() {
     setPreviewing(true);
     try {
-      const res = await api.post('/invoice-documents/preview', { data: toPayload(form, includeOrigin, layout) }, { responseType: 'blob' });
+      // Not generated yet, or edits not regenerated: the preview is watermarked DRAFT
+      const notFinal = !record || record.status === 'draft' || !!record.draft;
+      const res = await api.post('/invoice-documents/preview', { data: toPayload(form, includeOrigin, layout), draft: notFinal }, { responseType: 'blob' });
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' })));
     } catch {
@@ -508,11 +510,13 @@ export default function InvoiceDocumentPage() {
   async function handleDownload() {
     if (!record) return;
     try {
+      // A saved draft downloads watermarked DRAFT (rendered from the saved form)
+      const draftOnly = record.status === 'draft';
       const res = await api.get(`/invoice-documents/${record.id}/pdf`, { responseType: 'blob' });
       const url = URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
       const a = document.createElement('a');
       a.href = url;
-      a.download = record.file_name || `${form.doc_number}.pdf`;
+      a.download = draftOnly ? `${(form.doc_number || 'invoice').replace(/[^A-Za-z0-9._-]+/g, '-')}-DRAFT.pdf` : (record.file_name || `${form.doc_number}.pdf`);
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -610,8 +614,9 @@ export default function InvoiceDocumentPage() {
             {saving ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle size={14} />}
             {generated ? 'Confirm & regenerate' : 'Confirm & generate'}
           </Button>
-          <Button variant="secondary" size="sm" onClick={handleDownload} disabled={!generated}>
-            <FileDown size={14} /> Download PDF
+          <Button variant="secondary" size="sm" onClick={handleDownload} disabled={!record}
+            title={record && !generated ? 'Downloads the saved draft, watermarked DRAFT' : undefined}>
+            <FileDown size={14} /> {record && !generated ? 'Download draft PDF' : 'Download PDF'}
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setShowEmail(true)} disabled={!generated}>
             <Mail size={14} /> Send by email

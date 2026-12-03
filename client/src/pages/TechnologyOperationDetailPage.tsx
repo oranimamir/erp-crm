@@ -207,10 +207,11 @@ export default function TechnologyOperationDetailPage() {
   }
 
   async function openPdf(inv: TechInvoice) {
-    setPdf({ name: `${inv.invoice_number}.pdf`, url: null, invoiceId: inv.id });
+    const name = `${inv.invoice_number}${inv.status === 'draft' ? '-DRAFT' : ''}.pdf`;
+    setPdf({ name, url: null, invoiceId: inv.id });
     try {
       const res = await api.get(`/invoice-documents/${inv.id}/pdf`, { responseType: 'blob' });
-      setPdf({ name: `${inv.invoice_number}.pdf`, url: URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' })), invoiceId: inv.id });
+      setPdf({ name, url: URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' })), invoiceId: inv.id });
     } catch {
       addToast('Failed to load the PDF', 'error');
       setPdf(null);
@@ -501,9 +502,8 @@ export default function TechnologyOperationDetailPage() {
                     )}
                   </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                    {inv.status === 'final' && (
-                      <button onClick={() => openPdf(inv)} className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="View PDF"><Eye size={14} /></button>
-                    )}
+                    <button onClick={() => openPdf(inv)} className="p-1.5 rounded text-gray-400 hover:text-primary-600"
+                      title={inv.status === 'draft' ? 'View the draft PDF (watermarked DRAFT)' : 'View PDF'}><Eye size={14} /></button>
                     <Link to={`/invoices/documents/${inv.id}`} className="inline-block p-1.5 rounded text-gray-400 hover:text-primary-600" title="Edit"><Pencil size={14} /></Link>
                     {inv.status === 'draft' && (
                       <button onClick={() => setDeleteInvoice(inv)} className="p-1.5 rounded text-gray-400 hover:text-red-600" title="Delete draft"><Trash2 size={14} /></button>

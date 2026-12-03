@@ -1373,12 +1373,17 @@ export default function OperationsPage() {
                           >
                             <div className="flex items-center justify-between">
                               <span className="text-sm font-medium text-gray-900 flex items-center gap-2">
-                                {c.operation_number}
+                                {c.operation_number || <span className="text-gray-500">No operation</span>}
                                 {i === 0 && <span className="text-[10px] bg-primary-100 text-primary-700 px-1.5 py-0.5 rounded">best</span>}
                                 {c.invoice_status === 'paid' && <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded">invoice paid</span>}
                               </span>
-                              <span className="text-sm font-bold text-gray-900">
-                                €{Number(c.invoice_eur).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              <span className="text-sm font-bold text-gray-900 text-right">
+                                {Number(c.invoice_amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {c.currency}
+                                {c.outstanding != null && c.outstanding > 0 && (
+                                  <span className="block text-[10px] font-medium text-amber-700">
+                                    {Number(c.outstanding).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} still owed
+                                  </span>
+                                )}
                               </span>
                             </div>
                             <div className="flex items-center justify-between mt-0.5 text-xs text-gray-500">

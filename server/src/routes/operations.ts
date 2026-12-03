@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import db from '../database.js';
-import { withBalances, outstandingByOperation } from '../lib/invoiceBalance.js';
+import { withBalances, outstandingByOperation, balancesFor } from '../lib/invoiceBalance.js';
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
 import { refreshEstimatedPaymentDate, dueDateForInvoice } from '../lib/paymentTerms.js';
 import { fileGeneratedForOperation, draftsForOperation } from '../lib/fileGenerated.js';
@@ -324,14 +324,37 @@ const WIRE_CANDIDATE_SQL = `
     i.due_date, i.invoice_date,
     op.id as operation_id, op.operation_number, op.status as operation_status,
     o.order_number,
-    COALESCE(c.name, oc.name) as customer_name
+    COALESCE(c.name, oc.name) as customer_name, COALESCE(i.customer_id, op.customer_id) as customer_id
   FROM invoices i
-  JOIN operations op ON op.id = i.operation_id
+  -- Its operation, else the one its "Our ref" names; invoices on no operation are candidates too
+  LEFT JOIN operations op ON op.id = COALESCE(i.operation_id, (SELECT id FROM operations WHERE operation_number = i.our_ref LIMIT 1))
   LEFT JOIN customers c ON i.customer_id = c.id
   LEFT JOIN customers oc ON op.customer_id = oc.id
   LEFT JOIN orders o ON op.order_id = o.id
   WHERE i.type = 'customer' AND i.status != 'cancelled'
 `;
+
+/** Every customer's other names — its company and the legal names on its document profiles — for matching a payer. */
+function customerAliases(): Map<number, string[]> {
+  const out = new Map<number, string[]>();
+  const add = (id: number, name: unknown) => {
+    const n = String(name || '').trim();
+    if (!id || !n) return;
+    const list = out.get(id) || [];
+    if (!list.includes(n)) list.push(n);
+    out.set(id, list);
+  };
+  for (const c of db.prepare('SELECT id, company FROM customers').all() as any[]) add(c.id, c.company);
+  try {
+    for (const p of db.prepare('SELECT customer_id, name, data FROM customer_document_profiles').all() as any[]) {
+      let d: any = {};
+      try { d = JSON.parse(p.data || '{}'); } catch { /* skip */ }
+      add(p.customer_id, d?.shared?.legal_name);
+      if (!/^(default|main|profile|standard)\b/i.test(String(p.name || ''))) add(p.customer_id, p.name);
+    }
+  } catch { /* no profiles table */ }
+  return out;
+}
 
 /** Attach an EUR value to each candidate row (stored eur_amount, else live FX). */
 async function withEurAmounts(rows: any[]): Promise<any[]> {
@@ -340,8 +363,10 @@ async function withEurAmounts(rows: any[]): Promise<any[]> {
   await Promise.all(currencies.map(async (c: string) => {
     try { rates[c] = await getEurRate(c, 'latest'); } catch { rates[c] = 1; }
   }));
+  const balances = balancesFor(rows.map(r => ({ id: r.invoice_id, amount: r.amount, currency: r.currency, fx_rate: null, eur_amount: r.eur_amount, status: r.invoice_status })));
   return rows.map(r => ({
     ...r,
+    outstanding: balances.get(Number(r.invoice_id))?.outstanding ?? null,
     invoice_eur: r.eur_amount != null
       ? r.eur_amount
       : (r.currency === 'EUR' ? r.amount : r.amount * (rates[r.currency] ?? 1)),
@@ -361,6 +386,7 @@ function toCandidate(r: any, extra: Record<string, any> = {}): Record<string, an
     currency: r.currency,
     invoice_amount: r.amount,
     invoice_eur: r.invoice_eur,
+    outstanding: r.outstanding ?? null,
     ...extra,
   };
 }
@@ -387,15 +413,22 @@ router.post('/wire-match', async (req: Request, res: Response) => {
     amount,
     amountEur,
     payerName: body.payer_name ? String(body.payer_name) : null,
+    currency,
+    date: typeof body.transfer_date === 'string' ? body.transfer_date : null,
     references,
     text: [body.raw_text, body.notes, body.payment_reference, body.payer_name, ...references]
       .filter(Boolean).join(' \n '),
   };
 
-  const rows = await withEurAmounts(db.prepare(WIRE_CANDIDATE_SQL + ' ORDER BY op.id DESC').all() as any[]);
+  const rows = await withEurAmounts(db.prepare(WIRE_CANDIDATE_SQL + ' ORDER BY i.id DESC').all() as any[]);
+  const aliases = customerAliases();
 
   const scored = rows.map(r => {
     const m = scoreCandidate(wire, {
+      customerAliases: aliases.get(Number(r.customer_id)) || [],
+      invoiceCurrency: r.currency,
+      outstanding: r.outstanding,
+      invoiceDate: r.invoice_date,
       customerName: r.customer_name,
       invoiceNumber: r.invoice_number,
       orderNumber: r.order_number,
