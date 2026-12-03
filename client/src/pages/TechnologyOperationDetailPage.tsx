@@ -41,6 +41,9 @@ interface Expense {
   expense_category: string | null;
   invoice_document_id: number | null;
   invoice_number: string | null;
+  /** A customer invoice not generated here (uploaded / linked) this expense is billed on */
+  billed_invoice_id: number | null;
+  billed_invoice_number: string | null;
   invoice_status: 'draft' | 'final' | null;
 }
 
@@ -54,6 +57,10 @@ interface TechInvoice {
   currency: string;
   recorded_id: number | null;
   recorded_status: string | null;
+  /** generated = a TI made here; uploaded = a customer invoice linked to the operation */
+  kind: 'generated' | 'uploaded';
+  file_path?: string | null;
+  file_name?: string | null;
 }
 
 interface Detail extends TechnologyOperation {
@@ -112,6 +119,11 @@ export default function TechnologyOperationDetailPage() {
 
   const [pdf, setPdf] = useState<{ name: string; url: string | null; invoiceId: number } | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
+  // Associate ticked expenses with an invoice: 'doc:<id>' | 'inv:<id>' | 'none'
+  const [assocTarget, setAssocTarget] = useState('');
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkSearch, setLinkSearch] = useState('');
+  const [linkRows, setLinkRows] = useState<any[] | null>(null);
   const [rereading, setRereading] = useState<Set<number>>(new Set());
   const [rereadingAll, setRereadingAll] = useState(false);
   // Invoice lines: one per category (summed) or one per expense
@@ -125,7 +137,7 @@ export default function TechnologyOperationDetailPage() {
       const { data } = await api.get(`/technology-operations/${id}`);
       setOp(data);
       if (!keepSelection) {
-        setSelected(new Set((data.expenses as Expense[]).filter(e => !e.invoice_document_id).map(e => e.id)));
+        setSelected(new Set((data.expenses as Expense[]).filter(e => !e.invoice_document_id && !e.billed_invoice_id).map(e => e.id)));
       }
     } catch (err: any) {
       addToast(err.response?.data?.error || 'Failed to load the operation', 'error');
@@ -160,6 +172,49 @@ export default function TechnologyOperationDetailPage() {
       setOp(prev => prev ? { ...prev, expenses: prev.expenses.map(x => x.id === e.id ? { ...x, expense_category: cat || null } : x) } : prev);
     } catch (err: any) {
       addToast(err.response?.data?.error || 'Failed to change the category', 'error');
+    }
+  }
+
+  /** Puts expenses on one of the operation's invoices (or back to Not invoiced). */
+  async function associate(ids: number[], target: string) {
+    if (!ids.length || !target) return;
+    const [type, raw] = target === 'none' ? ['none', ''] : target.split(':');
+    try {
+      const { data } = await api.post(`/technology-operations/${id}/expenses/associate`, {
+        expense_ids: ids, target: { type: type === 'doc' ? 'document' : type === 'inv' ? 'invoice' : 'none', id: Number(raw) || undefined },
+      });
+      addToast(`${data.updated} expense${data.updated === 1 ? '' : 's'} → ${data.target}`, 'success');
+      await load(true);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to associate', 'error');
+    }
+  }
+
+  async function loadLinkCandidates(q = linkSearch) {
+    try {
+      const { data } = await api.get(`/technology-operations/${id}/invoice-candidates`, { params: { search: q || undefined } });
+      setLinkRows(data || []);
+    } catch { setLinkRows([]); }
+  }
+
+  async function linkInvoice(invoiceId: number) {
+    try {
+      await api.post(`/technology-operations/${id}/invoices/link`, { invoice_id: invoiceId });
+      addToast('Invoice linked to the operation — you can now put expenses on it', 'success');
+      setLinkOpen(false);
+      await load(true);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to link the invoice', 'error');
+    }
+  }
+
+  async function unlinkInvoice(inv: TechInvoice) {
+    if (!window.confirm(`Take ${inv.invoice_number} off this operation? The invoice is kept; its expenses become "Not invoiced".`)) return;
+    try {
+      await api.post(`/technology-operations/${id}/invoices/${inv.id}/unlink`);
+      await load(true);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to unlink the invoice', 'error');
     }
   }
 
@@ -308,8 +363,9 @@ export default function TechnologyOperationDetailPage() {
   }
 
   function generateInvoice() {
-    const ids = [...selected];
-    if (!ids.length) { addToast('Tick the expenses to invoice', 'error'); return; }
+    const free = new Set((op?.expenses || []).filter(e => !e.invoice_document_id && !e.billed_invoice_id).map(e => e.id));
+    const ids = [...selected].filter(x => free.has(x));
+    if (!ids.length) { addToast('Tick expenses that are not invoiced yet', 'error'); return; }
     try { localStorage.setItem('to.invoiceGroup', groupBy); } catch { /* not remembered */ }
     navigate(`/invoices/documents/new?to_id=${id}&expense_ids=${ids.join(',')}&group=${groupBy}`);
   }
@@ -319,8 +375,14 @@ export default function TechnologyOperationDetailPage() {
   }
 
   const st = toStatusOf(op.status);
-  const uninvoiced = op.expenses.filter(e => !e.invoice_document_id);
-  const selectable = (e: Expense) => !e.invoice_document_id;
+  const uninvoiced = op.expenses.filter(e => !e.invoice_document_id && !e.billed_invoice_id);
+  // Any expense can be ticked (to associate it with an invoice); Generate invoice uses the not-invoiced ones
+  const selectable = (_e: Expense) => true;
+  const invoiceOptions = op.invoices.map(inv => ({
+    value: inv.kind === 'generated' ? `doc:${inv.id}` : `inv:${inv.id}`,
+    label: `${inv.invoice_number}${inv.kind === 'generated' ? (inv.status === 'draft' ? ' (draft)' : '') : ' (uploaded)'}`,
+  }));
+  const valueOf = (e: Expense) => e.invoice_document_id ? `doc:${e.invoice_document_id}` : e.billed_invoice_id ? `inv:${e.billed_invoice_id}` : 'none';
   const allTicked = uninvoiced.length > 0 && uninvoiced.every(e => selected.has(e.id));
   const totalEur = op.expenses.reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
   const selectedEur = op.expenses.filter(e => selected.has(e.id)).reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
@@ -520,14 +582,18 @@ export default function TechnologyOperationDetailPage() {
                           {e.eur_amount != null ? money(e.eur_amount) : <span className="text-amber-600" title="No exchange rate">?</span>}
                         </td>
                         <td className="px-2 py-2 whitespace-nowrap">
-                          {e.invoice_document_id ? (
-                            <Link to={`/invoices/documents/${e.invoice_document_id}`}
-                              className={`rounded-full px-2 py-0.5 font-medium hover:underline ${
-                                e.invoice_status === 'final' ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'
-                              }`}>
-                              {e.invoice_number}{e.invoice_status === 'draft' ? ' (draft)' : ''}
-                            </Link>
-                          ) : <span className="text-gray-400">Not invoiced</span>}
+                          <select value={valueOf(e)} onChange={ev => associate([e.id], ev.target.value)}
+                            title="Which invoice this expense is billed on"
+                            className={`rounded-full border-0 px-2 py-0.5 text-[11px] font-medium focus:outline-none focus:ring-1 focus:ring-primary-500 ${
+                              e.invoice_document_id ? (e.invoice_status === 'final' ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700')
+                                : e.billed_invoice_id ? 'bg-sky-50 text-sky-700' : 'bg-transparent text-gray-400'
+                            }`}>
+                            <option value="none">Not invoiced</option>
+                            {invoiceOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                          </select>
+                          {e.invoice_document_id && (
+                            <Link to={`/invoices/documents/${e.invoice_document_id}`} className="ml-1 text-gray-400 hover:text-primary-600" title={`Open ${e.invoice_number}`}>↗</Link>
+                          )}
                         </td>
                         <td className="px-2 py-2 text-right whitespace-nowrap">
                           {e.file_path && (
@@ -573,6 +639,19 @@ export default function TechnologyOperationDetailPage() {
               ? <><strong>{selected.size}</strong> expense{selected.size === 1 ? '' : 's'} ticked · €{money(selectedEur)} at cost</>
               : uninvoiced.length ? 'Tick the expenses to invoice.' : 'Every expense is invoiced.'}
           </p>
+          {op.invoices.length > 0 && (
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-gray-500">Put ticked on</label>
+              <select value={assocTarget} onChange={e => setAssocTarget(e.target.value)}
+                className="rounded-lg border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary-500">
+                <option value="">Choose invoice…</option>
+                {invoiceOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                <option value="none">Not invoiced</option>
+              </select>
+              <Button variant="secondary" size="sm" disabled={!selected.size || !assocTarget}
+                onClick={() => associate([...selected], assocTarget)}>Associate</Button>
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <label className="text-xs text-gray-500">Invoice lines</label>
             <select value={groupBy} onChange={e => setGroupBy(e.target.value as 'category' | 'expense')}
@@ -592,6 +671,10 @@ export default function TechnologyOperationDetailPage() {
         <div className="px-5 py-3.5 border-b border-gray-100 flex items-center gap-2">
           <FileText size={16} className="text-gray-400" />
           <h2 className="font-semibold text-gray-800 text-sm flex-1">Invoices ({op.invoices.length})</h2>
+          <Button variant="secondary" size="sm" onClick={() => { setLinkOpen(true); setLinkSearch(''); setLinkRows(null); loadLinkCandidates(''); }}
+            title="An invoice issued elsewhere (uploaded in Customer Invoices) becomes one of this operation's invoices">
+            <Plus size={14} /> Link existing invoice
+          </Button>
         </div>
         {op.invoices.length === 0 ? (
           <p className="py-8 text-center text-sm text-gray-400">No invoices yet — tick expenses above and Generate invoice.</p>
@@ -608,9 +691,12 @@ export default function TechnologyOperationDetailPage() {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {op.invoices.map(inv => (
-                <tr key={inv.id} className="hover:bg-gray-50">
+                <tr key={`${inv.kind}-${inv.id}`} className="hover:bg-gray-50">
                   <td className="px-4 py-2.5 font-medium">
-                    <Link to={`/invoices/documents/${inv.id}`} className="text-primary-600 hover:underline">{inv.invoice_number}</Link>
+                    <Link to={inv.kind === 'uploaded' ? `/invoices/${inv.id}` : `/invoices/documents/${inv.id}`} className="text-primary-600 hover:underline">{inv.invoice_number}</Link>
+                    <span className="ml-2 text-xs font-normal text-gray-400">
+                      {op.expenses.filter(e => inv.kind === 'uploaded' ? e.billed_invoice_id === inv.id : e.invoice_document_id === inv.id).length} expense(s)
+                    </span>
                   </td>
                   <td className="px-4 py-2.5 text-gray-600">{formatDate(inv.doc_date) || dash}</td>
                   <td className="px-4 py-2.5 text-right text-gray-900 whitespace-nowrap">{money(inv.total)} {inv.currency}</td>
@@ -619,7 +705,9 @@ export default function TechnologyOperationDetailPage() {
                       <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">Draft</span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5">
-                        <span className="rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">Generated</span>
+                        {inv.kind === 'uploaded'
+                          ? <span className="rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">Uploaded</span>
+                          : <span className="rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">Generated</span>}
                         {inv.recorded_id && (
                           <Link to={`/invoices/${inv.recorded_id}`}
                             className={`rounded-full px-2 py-0.5 text-xs font-medium hover:underline ${
@@ -633,12 +721,20 @@ export default function TechnologyOperationDetailPage() {
                     )}
                   </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    {inv.kind === 'uploaded' ? (<>
+                      {inv.file_path && (
+                        <button onClick={() => preview.open({ fileName: inv.file_name || `${inv.invoice_number}.pdf`, filePath: inv.file_path!, subfolder: 'invoices' })}
+                          className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="View the invoice"><Eye size={14} /></button>
+                      )}
+                      <button onClick={() => unlinkInvoice(inv)} className="p-1.5 rounded text-gray-400 hover:text-red-600" title="Take it off this operation (the invoice is kept)"><X size={14} /></button>
+                    </>) : (<>
                     <button onClick={() => openPdf(inv)} className="p-1.5 rounded text-gray-400 hover:text-primary-600"
                       title={inv.status === 'draft' ? 'View the draft PDF (watermarked DRAFT)' : 'View PDF'}><Eye size={14} /></button>
                     <Link to={`/invoices/documents/${inv.id}`} className="inline-block p-1.5 rounded text-gray-400 hover:text-primary-600" title="Edit"><Pencil size={14} /></Link>
                     {inv.status === 'draft' && (
                       <button onClick={() => setDeleteInvoice(inv)} className="p-1.5 rounded text-gray-400 hover:text-red-600" title="Delete draft"><Trash2 size={14} /></button>
                     )}
+                    </>)}
                   </td>
                 </tr>
               ))}
@@ -678,6 +774,45 @@ export default function TechnologyOperationDetailPage() {
         message={`Delete draft ${deleteInvoice?.invoice_number ?? ''}? Its expenses can be invoiced again.`}
         confirmLabel="Delete"
       />
+
+      {linkOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setLinkOpen(false)}>
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl flex flex-col max-h-[85vh]" onClick={e => e.stopPropagation()}>
+            <div className="px-5 py-4 border-b border-gray-100 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-gray-900">Link an existing invoice to {op.to_number}</h3>
+                <p className="text-xs text-gray-500 mt-1">Customer invoices issued elsewhere (uploaded in Customer Invoices). Once linked, put expenses on it from the Invoice column or "Put ticked on".</p>
+              </div>
+              <button onClick={() => setLinkOpen(false)} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500"><X size={18} /></button>
+            </div>
+            <div className="px-5 py-3 border-b border-gray-100">
+              <input value={linkSearch} placeholder="Search invoice number, customer…" autoFocus
+                onChange={e => { setLinkSearch(e.target.value); loadLinkCandidates(e.target.value); }}
+                className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-sm" />
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
+              {linkRows === null ? (
+                <div className="py-10 flex justify-center"><Loader2 size={18} className="animate-spin text-gray-400" /></div>
+              ) : linkRows.length === 0 ? (
+                <p className="py-10 text-center text-sm text-gray-400">No customer invoice to link.</p>
+              ) : linkRows.map(r => (
+                <button key={r.id} onClick={() => linkInvoice(r.id)} className="w-full text-left px-5 py-3 hover:bg-primary-50 flex items-center gap-3">
+                  <FileText size={16} className="text-gray-400" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-gray-900">{r.invoice_number}</span>
+                      {r.same_customer && <span className="rounded-full bg-green-100 px-2 py-0.5 text-[11px] font-medium text-green-700">Same customer</span>}
+                      {r.operation_number && <span className="text-[11px] text-gray-400">on {r.operation_number}</span>}
+                    </div>
+                    <p className="text-xs text-gray-500 truncate">{[r.customer_name, formatDate(r.invoice_date), r.file_name].filter(Boolean).join(' · ')}</p>
+                  </div>
+                  <span className="text-sm font-semibold text-gray-800 whitespace-nowrap">{money(r.amount)} {r.currency}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {pdf && (
         <FilePreviewModal fileName={pdf.name} url={pdf.url} loading={!pdf.url} onClose={closePdf} onDownload={downloadPdf} />

@@ -118,7 +118,7 @@ function expenseIdsOf(raw: unknown): number[] {
 function linkExpenses(docId: number, toId: number, ids: number[]): void {
   db.prepare('UPDATE technology_expenses SET invoice_document_id = NULL WHERE invoice_document_id = ?').run(docId);
   for (const id of ids) {
-    db.prepare('UPDATE technology_expenses SET invoice_document_id = ? WHERE id = ? AND to_id = ? AND invoice_document_id IS NULL')
+    db.prepare('UPDATE technology_expenses SET invoice_document_id = ?, billed_invoice_id = NULL WHERE id = ? AND to_id = ? AND invoice_document_id IS NULL')
       .run(docId, id, toId);
   }
 }
@@ -707,7 +707,7 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
   const chosen = expenseIdsOf(req.query.expense_ids);
   const expenses = (chosen.length
     ? db.prepare(`SELECT * FROM technology_expenses WHERE to_id = ? AND id IN (${chosen.map(() => '?').join(',')})`).all(tech.id, ...chosen)
-    : db.prepare('SELECT * FROM technology_expenses WHERE to_id = ? AND invoice_document_id IS NULL').all(tech.id)
+    : db.prepare('SELECT * FROM technology_expenses WHERE to_id = ? AND invoice_document_id IS NULL AND billed_invoice_id IS NULL').all(tech.id)
   ) as any[];
   expenses.sort((a, b) => String(a.expense_date || '').localeCompare(String(b.expense_date || '')) || a.id - b.id);
 

@@ -76,21 +76,25 @@ const SELECT = `
   SELECT t.*, c.name AS customer_name,
     (SELECT COALESCE(SUM(COALESCE(e.eur_amount, e.net_amount)), 0) FROM technology_expenses e WHERE e.to_id = t.id) AS expenses_eur,
     (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id) AS expense_count,
-    (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id AND e.invoice_document_id IS NULL) AS uninvoiced_count,
+    (SELECT COUNT(*) FROM technology_expenses e WHERE e.to_id = t.id AND e.invoice_document_id IS NULL AND e.billed_invoice_id IS NULL) AS uninvoiced_count,
     (SELECT COALESCE(SUM(COALESCE(i.eur_amount, i.amount)), 0) FROM invoices i WHERE i.technology_operation_id = t.id) AS invoiced_eur
   FROM technology_operations t
   LEFT JOIN customers c ON c.id = t.customer_id
 `;
 
 const EXPENSE_SELECT = `
-  SELECT e.*, d.invoice_number, d.status AS invoice_status
+  SELECT e.*, d.invoice_number, d.status AS invoice_status, bi.invoice_number AS billed_invoice_number
   FROM technology_expenses e
   LEFT JOIN invoice_documents d ON d.id = e.invoice_document_id
+  LEFT JOIN invoices bi ON bi.id = e.billed_invoice_id
 `;
 
 function detail(id: number | string) {
   const row = db.prepare(`${SELECT} WHERE t.id = ?`).get(id) as any;
   if (!row) return null;
+  // An expense billed on an invoice that was deleted or left the operation is "Not invoiced" again
+  db.prepare(`UPDATE technology_expenses SET billed_invoice_id = NULL WHERE to_id = ? AND billed_invoice_id IS NOT NULL
+    AND billed_invoice_id NOT IN (SELECT id FROM invoices WHERE technology_operation_id = ?)`).run(row.id, row.id);
   const expenses = db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? ORDER BY e.expense_date IS NULL, e.expense_date, e.id`).all(row.id);
   const invoices = (db.prepare(`
     SELECT d.id, d.invoice_number, d.status, d.data, d.draft_data IS NOT NULL AS has_draft, d.created_at, d.updated_at,
@@ -109,9 +113,21 @@ function detail(id: number | string) {
     return {
       ...rest, doc_date: data.doc_date || null, total: Math.round(total * 100) / 100,
       currency: String(items.find(it => it?.currency)?.currency || 'EUR').toUpperCase(),
+      kind: 'generated',
     };
   });
-  return { ...row, expenses, invoices };
+  // Customer invoices linked to the operation that were not generated here (uploaded / issued elsewhere)
+  const uploaded = (db.prepare(`
+    SELECT i.id, i.invoice_number, i.status AS recorded_status, i.amount, i.currency, i.invoice_date, i.file_path, i.file_name
+    FROM invoices i
+    WHERE i.technology_operation_id = ? AND NOT EXISTS (SELECT 1 FROM invoice_documents d WHERE d.invoice_id = i.id)
+    ORDER BY COALESCE(i.invoice_date, i.created_at) DESC
+  `).all(row.id) as any[]).map(i => ({
+    id: i.id, invoice_number: i.invoice_number, status: 'final', has_draft: 0, doc_date: i.invoice_date,
+    total: Number(i.amount) || 0, currency: String(i.currency || 'EUR').toUpperCase(),
+    recorded_id: i.id, recorded_status: i.recorded_status, file_path: i.file_path, file_name: i.file_name, kind: 'uploaded',
+  }));
+  return { ...row, expenses, invoices: [...invoices, ...uploaded] };
 }
 
 // ── Operations ────────────────────────────────────────────────────────────
@@ -483,6 +499,105 @@ router.delete('/:id/expenses/:expenseId', (req: Request, res: Response) => {
   }
   db.prepare('DELETE FROM technology_expenses WHERE id = ?').run(expense.id);
   notifyAdmin({ action: 'deleted', entity: 'Technology Operation Expense', label: `${to?.to_number || ''} — ${expense.file_name || expense.supplier_name || 'expense'}`, ...who(req) });
+  res.json({ ok: true });
+});
+
+/** Keeps a generated invoice's own list of billed expenses (`data.expense_ids`, and a pending draft's) in step. */
+function setDocExpenseIds(docId: number, change: (ids: number[]) => number[]): void {
+  const doc = db.prepare('SELECT data, draft_data FROM invoice_documents WHERE id = ?').get(docId) as any;
+  if (!doc) return;
+  const patch = (raw: string | null) => {
+    if (!raw) return raw;
+    try {
+      const d = JSON.parse(raw);
+      const ids = Array.isArray(d.expense_ids) ? d.expense_ids.map(Number).filter((n: number) => n > 0) : [];
+      d.expense_ids = [...new Set(change(ids))];
+      return JSON.stringify(d);
+    } catch { return raw; }
+  };
+  db.prepare('UPDATE invoice_documents SET data = ?, draft_data = ? WHERE id = ?').run(patch(doc.data), patch(doc.draft_data), docId);
+}
+
+/**
+ * POST /:id/expenses/associate {expense_ids, target: {type: 'document'|'invoice'|'none', id?}}
+ * Puts expenses on one of the operation's invoices — a TI generated here
+ * (`invoice_document_id`; its expense list follows) or a customer invoice
+ * linked to the operation (`billed_invoice_id`) — or back to "Not invoiced".
+ * A generated PDF is not redrawn: the link records what the invoice covers.
+ */
+router.post('/:id/expenses/associate', (req: Request, res: Response) => {
+  const to = loadTo(req.params.id);
+  if (!to) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  const ids = (Array.isArray(req.body?.expense_ids) ? req.body.expense_ids : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+  if (!ids.length) { res.status(400).json({ error: 'Choose the expenses' }); return; }
+  const type = String(req.body?.target?.type || 'none');
+  const targetId = Number(req.body?.target?.id) || 0;
+  let doc: any = null, inv: any = null;
+  if (type === 'document') {
+    doc = db.prepare('SELECT id, invoice_number, status FROM invoice_documents WHERE id = ? AND to_id = ?').get(targetId, to.id);
+    if (!doc) { res.status(400).json({ error: 'That invoice is not one of this operation' }); return; }
+  } else if (type === 'invoice') {
+    inv = db.prepare('SELECT id, invoice_number FROM invoices WHERE id = ? AND technology_operation_id = ?').get(targetId, to.id);
+    if (!inv) { res.status(400).json({ error: 'Link that invoice to the operation first' }); return; }
+  } else if (type !== 'none') { res.status(400).json({ error: 'Unknown target' }); return; }
+
+  const rows = db.prepare(`SELECT id, invoice_document_id FROM technology_expenses WHERE to_id = ? AND id IN (${ids.map(() => '?').join(',')})`).all(to.id, ...ids) as any[];
+  for (const e of rows) {
+    if (e.invoice_document_id && e.invoice_document_id !== doc?.id) setDocExpenseIds(e.invoice_document_id, l => l.filter(x => x !== e.id));
+    db.prepare('UPDATE technology_expenses SET invoice_document_id = ?, billed_invoice_id = ? WHERE id = ?').run(doc?.id ?? null, inv?.id ?? null, e.id);
+  }
+  if (doc) setDocExpenseIds(doc.id, l => [...l, ...rows.map(r => r.id)]);
+  syncProjectExpenses();
+  db.saveToDisk();
+  const label = doc ? doc.invoice_number : inv ? inv.invoice_number : 'not invoiced';
+  notifyAdmin({ action: 'updated', entity: 'Technology Operation Expense', label: to.to_number, detail: `${rows.length} expense(s) → ${label}`, ...who(req) });
+  res.json({ updated: rows.length, target: label });
+});
+
+// GET /:id/invoice-candidates?search= — customer invoices that can be linked to the operation (not generated here, not on another TO); same customer first
+router.get('/:id/invoice-candidates', (req: Request, res: Response) => {
+  const to = loadTo(req.params.id);
+  if (!to) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  const q = String(req.query.search || '').trim();
+  const rows = db.prepare(`
+    SELECT i.id, i.invoice_number, i.amount, i.currency, i.invoice_date, i.status, i.customer_id, c.name AS customer_name, i.file_name,
+      o.operation_number
+    FROM invoices i
+    LEFT JOIN customers c ON c.id = i.customer_id
+    LEFT JOIN operations o ON o.id = i.operation_id
+    WHERE i.type = 'customer' AND i.technology_operation_id IS NULL AND i.status != 'cancelled'
+      AND NOT EXISTS (SELECT 1 FROM invoice_documents d WHERE d.invoice_id = i.id)
+      ${q ? 'AND (i.invoice_number LIKE ? OR c.name LIKE ? OR COALESCE(i.notes, \'\') LIKE ?)' : ''}
+    ORDER BY (i.customer_id = ?) DESC, COALESCE(i.invoice_date, i.created_at) DESC
+    LIMIT 40
+  `).all(...(q ? [`%${q}%`, `%${q}%`, `%${q}%`] : []), to.customer_id ?? -1) as any[];
+  res.json(rows.map(r => ({ ...r, same_customer: r.customer_id === to.customer_id })));
+});
+
+// POST /:id/invoices/link {invoice_id} — a customer invoice issued elsewhere becomes one of the operation's invoices
+router.post('/:id/invoices/link', (req: Request, res: Response) => {
+  const to = loadTo(req.params.id);
+  if (!to) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  const inv = db.prepare(`SELECT id, invoice_number, technology_operation_id FROM invoices WHERE id = ? AND type = 'customer'`).get(Number(req.body?.invoice_id)) as any;
+  if (!inv) { res.status(404).json({ error: 'Invoice not found' }); return; }
+  if (inv.technology_operation_id && inv.technology_operation_id !== to.id) { res.status(400).json({ error: 'That invoice is on another technology operation' }); return; }
+  db.prepare(`UPDATE invoices SET technology_operation_id = ?, updated_at = datetime('now') WHERE id = ?`).run(to.id, inv.id);
+  db.saveToDisk();
+  notifyAdmin({ action: 'updated', entity: 'Technology Operation', label: to.to_number, detail: `invoice ${inv.invoice_number} linked`, ...who(req) });
+  res.json({ ok: true });
+});
+
+// POST /:id/invoices/:invoiceId/unlink — the invoice leaves the operation (kept); its expenses go back to "Not invoiced"
+router.post('/:id/invoices/:invoiceId/unlink', (req: Request, res: Response) => {
+  const to = loadTo(req.params.id);
+  if (!to) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  const inv = db.prepare('SELECT id, invoice_number FROM invoices WHERE id = ? AND technology_operation_id = ?').get(Number(req.params.invoiceId), to.id) as any;
+  if (!inv) { res.status(404).json({ error: 'Invoice not found on this operation' }); return; }
+  if (db.prepare('SELECT 1 FROM invoice_documents WHERE invoice_id = ?').get(inv.id)) { res.status(400).json({ error: 'A generated invoice stays with its operation — delete it instead' }); return; }
+  db.prepare('UPDATE technology_expenses SET billed_invoice_id = NULL WHERE billed_invoice_id = ?').run(inv.id);
+  db.prepare(`UPDATE invoices SET technology_operation_id = NULL, updated_at = datetime('now') WHERE id = ?`).run(inv.id);
+  db.saveToDisk();
+  notifyAdmin({ action: 'updated', entity: 'Technology Operation', label: to.to_number, detail: `invoice ${inv.invoice_number} unlinked`, ...who(req) });
   res.json({ ok: true });
 });
 
