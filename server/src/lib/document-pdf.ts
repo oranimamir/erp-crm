@@ -184,6 +184,8 @@ export interface DocumentData {
   layout?: Partial<InvoiceLayout> | null;
   /** Printed diagonally across every page — "DRAFT" on a draft packing list. */
   watermark?: string | null;
+  /** What the document covers, printed above the line table ("Description: …") */
+  invoice_description?: string | null;
   /** Packing list only: the invoice it packs, and its rows. */
   invoice_number?: string | null;
   packing?: PackingRow[];
@@ -494,6 +496,7 @@ export async function buildDocumentPdf(kind: DocumentKind, data: DocumentData): 
   y = kind === 'invoice'
     ? drawSplitTitleAndMeta(doc, layout, data, y)
     : drawStackedTitleAndMeta(doc, layout, data, y);
+  y = drawDescription(doc, data, y);
   y = drawTable(doc, kind, layout, data, y + 10);
   y = drawDetailPanel(doc, layout, data, y);
   y = drawNotes(doc, data, y);
@@ -1062,6 +1065,16 @@ function drawDetailPanel(doc: any, layout: InvoiceLayout, data: DocumentData, to
 }
 
 // ── Notes under the table ─────────────────────────────────────────────────
+/** "Description: …" above the lines, when the document says what it covers. */
+function drawDescription(doc: any, data: DocumentData, top: number): number {
+  const text = String(data.invoice_description || '').trim();
+  if (!text) return top;
+  const y = top + 10;
+  doc.font('Helvetica-Bold').fontSize(BODY).fillColor(BLACK).text('Description:', L, y, { width: 80, lineBreak: false });
+  doc.font('Helvetica').fontSize(BODY).fillColor(BLACK).text(text, L + 72, y, { width: W - 72 });
+  return y + Math.max(BODY * 1.3, doc.heightOfString(text, { width: W - 72 }));
+}
+
 function drawNotes(doc: any, data: DocumentData, top: number): number {
   const notes = String(data.notes || '').trim();
   if (!notes) return top;

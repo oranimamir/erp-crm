@@ -2146,25 +2146,60 @@ router.delete('/batches/:id', (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Reads a project-expense supplier invoice again from its PDF with the AI
+ * (forced — a failed or basic reading is not reused) and stores what it finds.
+ * Returns the problem when the AI could not read it ('limit', 'credit',
+ * 'error', 'unreadable', 'not_configured', 'no_file').
+ */
+export async function rereadDemoInvoice(id: number): Promise<{ ok: boolean; problem?: string }> {
+  const row = db.prepare('SELECT id, embedded_pdf, pdf_filename, invoice_id, supplier FROM demo_invoices WHERE id = ?').get(id) as any;
+  if (!row?.embedded_pdf) return { ok: false, problem: 'no_file' };
+  let b64 = String(row.embedded_pdf);
+  const at = b64.indexOf('base64,');
+  if (at >= 0) b64 = b64.slice(at + 7);
+  const buf = Buffer.from(b64, 'base64');
+  if (!buf.length) return { ok: false, problem: 'no_file' };
+  const index = buildSupplierIndex();
+  const parsed = await readPdfInvoice(buf, row.pdf_filename || 'invoice.pdf', sha256(buf), index, true);
+  if (parsed.aiProblem) return { ok: false, problem: parsed.aiProblem };
+  const match = classifySupplier(parsed.supplierName || '', { vat: parsed.supplierVat, aiMatch: parsed.aiMatch, index });
+  const supplier = match?.displayName || parsed.supplierName || row.supplier || 'Unknown';
+  const readDate = String(parsed.issueDate || '');
+  const issueDate = /^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(readDate) ? readDate : todayISO();
+  const amount = Number(parsed.amount) || 0, vat = Number(parsed.vatAmount) || 0;
+  const currency = (parsed.currency || 'EUR').toUpperCase();
+  const fx = await computeFxFields(amount, vat, currency, issueDate);
+  db.prepare(`UPDATE demo_invoices SET invoice_id = ?, issue_date = ?, month = ?, supplier = ?, amount = ?, vat_amount = ?, currency = ?,
+      fx_rate = ?, eur_amount = ?, vat_eur_amount = ?, supplier_vat = ?, supplier_country = ?, vat_rate = ?, parse_source = ?, parse_warnings = ?,
+      line_items = ? WHERE id = ?`)
+    .run(parsed.invoiceId || row.invoice_id || '', issueDate, issueDate.substring(0, 7), supplier, amount, vat, currency,
+      fx.fx_rate, fx.eur_amount, fx.vat_eur_amount, normalizeVat(parsed.supplierVat), parsed.supplierCountry || null,
+      invoiceVatRate(amount, vat, parsed.vatRate), parsed.parseSource || null, warningsText(parsed.parseWarnings || []),
+      JSON.stringify(parsed.lineItems || []), id);
+  return { ok: amount !== 0 };
+}
+
+/** Deletes a supplier invoice (its PDF to the Archive) and tidies its upload batch. Returns true when the batch went too. */
+export function removeDemoInvoice(inv: { id: number; batch_id: number | null }, req: Request): boolean {
+  archiveDemoInvoices('id = ?', [inv.id], req);
+  db.prepare('DELETE FROM demo_invoices WHERE id = ?').run(inv.id);
+  if (inv.batch_id == null) return false;
+  const remaining = db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total FROM demo_invoices WHERE batch_id = ?').get(inv.batch_id) as any;
+  if (remaining.cnt === 0) {
+    db.prepare('DELETE FROM demo_upload_batches WHERE id = ?').run(inv.batch_id);
+    return true;
+  }
+  db.prepare('UPDATE demo_upload_batches SET invoice_count = ?, total_amount = ? WHERE id = ?').run(remaining.cnt, remaining.total, inv.batch_id);
+  return false;
+}
+
 router.delete('/invoices/:id', (req: Request, res: Response) => {
   try {
     const inv = db.prepare('SELECT id, batch_id, invoice_id, supplier, amount FROM demo_invoices WHERE id = ?').get(req.params.id) as any;
     if (!inv) { res.status(404).json({ error: 'Invoice not found' }); return; }
 
-    archiveDemoInvoices('id = ?', [req.params.id], req);
-    db.prepare('DELETE FROM demo_invoices WHERE id = ?').run(req.params.id);
-
-    // Check if the parent batch has remaining invoices
-    const remaining = db.prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total FROM demo_invoices WHERE batch_id = ?').get(inv.batch_id) as any;
-    let batchDeleted = false;
-
-    if (remaining.cnt === 0) {
-      db.prepare('DELETE FROM demo_upload_batches WHERE id = ?').run(inv.batch_id);
-      batchDeleted = true;
-    } else {
-      db.prepare('UPDATE demo_upload_batches SET invoice_count = ?, total_amount = ? WHERE id = ?')
-        .run(remaining.cnt, remaining.total, inv.batch_id);
-    }
+    const batchDeleted = removeDemoInvoice(inv, req);
 
     db.saveToDisk();
     notifyAdmin({
@@ -2613,7 +2648,9 @@ router.post('/project-upload', upload.array('files', 50), async (req: Request, r
       addToDuplicateIndex(dupIndex, cand);
       const match = classifySupplier(parsed.supplierName || '', { vat: parsed.supplierVat, aiMatch: parsed.aiMatch, index });
       const supplier = match?.displayName || parsed.supplierName || 'Unknown';
-      const issueDate = parsed.issueDate || todayISO();
+      // A date read as nonsense (e.g. 8919-29-86) is not kept
+      const readDate = String(parsed.issueDate || '');
+      const issueDate = /^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(readDate) ? readDate : todayISO();
       const amount = Number(parsed.amount) || 0, vat = Number(parsed.vatAmount) || 0;
       const currency = (parsed.currency || 'EUR').toUpperCase();
       const fx = await computeFxFields(amount, vat, currency, issueDate);

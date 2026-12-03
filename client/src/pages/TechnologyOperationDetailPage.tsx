@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt,
+  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt, RefreshCw,
 } from 'lucide-react';
 import api from '../lib/api';
 import { formatDate, todayISO } from '../lib/dates';
@@ -37,6 +37,8 @@ interface Expense {
   read_by: string | null;
   read_warning: string | null;
   demo_invoice_id: number | null;
+  /** Admin / Employees / Consumables / Logistics … */
+  expense_category: string | null;
   invoice_document_id: number | null;
   invoice_number: string | null;
   invoice_status: 'draft' | 'final' | null;
@@ -63,10 +65,12 @@ interface Detail extends TechnologyOperation {
 
 type ExpenseDraft = {
   expense_date: string; supplier_name: string; reference: string; description: string;
-  net_amount: string; vat_amount: string; total_amount: string; currency: string;
+  net_amount: string; vat_amount: string; total_amount: string; currency: string; expense_category: string;
 };
 
-const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF'];
+const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'DKK', 'SEK', 'NOK', 'PLN', 'CNY', 'JPY'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const monthLabel = (key: string) => key === 'none' ? 'No date' : `${MONTHS[Number(key.slice(5, 7)) - 1]} ${key.slice(0, 4)}`;
 const money = (n: number | null | undefined) =>
   n == null ? '' : Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const cellInput = 'w-full rounded border border-gray-300 px-1.5 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary-500';
@@ -80,6 +84,7 @@ const draftOf = (e?: Partial<Expense>): ExpenseDraft => ({
   vat_amount: e?.vat_amount != null ? String(e.vat_amount) : '',
   total_amount: e?.total_amount != null ? String(e.total_amount) : '',
   currency: e?.currency || 'EUR',
+  expense_category: e?.expense_category || '',
 });
 
 export default function TechnologyOperationDetailPage() {
@@ -106,6 +111,13 @@ export default function TechnologyOperationDetailPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
 
   const [pdf, setPdf] = useState<{ name: string; url: string | null; invoiceId: number } | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [rereading, setRereading] = useState<Set<number>>(new Set());
+  const [rereadingAll, setRereadingAll] = useState(false);
+  // Invoice lines: one per category (summed) or one per expense
+  const [groupBy, setGroupBy] = useState<'category' | 'expense'>(() => {
+    try { return localStorage.getItem('to.invoiceGroup') === 'expense' ? 'expense' : 'category'; } catch { return 'category'; }
+  });
   const [deleteInvoice, setDeleteInvoice] = useState<TechInvoice | null>(null);
 
   const load = async (keepSelection = false) => {
@@ -124,6 +136,61 @@ export default function TechnologyOperationDetailPage() {
   };
 
   useEffect(() => { setLoading(true); load(); }, [id]);
+  useEffect(() => { api.get('/technology-operations/expense-categories/list').then(r => setCategories(r.data || [])).catch(() => {}); }, []);
+
+  /** "+ New category…" in a category list: asks for the name and adds it. */
+  async function newCategory(): Promise<string | null> {
+    const name = window.prompt('New expense category');
+    if (!name || !name.trim()) return null;
+    try {
+      const { data } = await api.post('/technology-operations/expense-categories/list', { name: name.trim() });
+      setCategories(data || []);
+      return (data as string[]).find(c => c.toLowerCase() === name.trim().toLowerCase()) || name.trim();
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to add the category', 'error');
+      return null;
+    }
+  }
+
+  async function setCategory(e: Expense, value: string) {
+    let cat = value;
+    if (value === '__new') { const added = await newCategory(); if (!added) return; cat = added; }
+    try {
+      await api.put(`/technology-operations/${id}/expenses/${e.id}`, { expense_category: cat || null });
+      setOp(prev => prev ? { ...prev, expenses: prev.expenses.map(x => x.id === e.id ? { ...x, expense_category: cat || null } : x) } : prev);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to change the category', 'error');
+    }
+  }
+
+  async function reread(e: Expense) {
+    setRereading(prev => new Set(prev).add(e.id));
+    try {
+      const { data } = await api.post(`/technology-operations/${id}/expenses/${e.id}/reread`);
+      if (data.ok) addToast('Read again — check the figures', 'success');
+      else addToast(`Could not read it: ${data.reason || 'no amount found'} — type the amounts in with the pencil`, 'error');
+      await load(true);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to read the file again', 'error');
+    } finally {
+      setRereading(prev => { const n = new Set(prev); n.delete(e.id); return n; });
+    }
+  }
+
+  async function rereadUnread() {
+    setRereadingAll(true);
+    try {
+      const { data } = await api.post(`/technology-operations/${id}/expenses/reread-unread`);
+      const failed = data.failed || [];
+      addToast(`${data.fixed} of ${data.tried} read${failed.length ? ` — not read: ${failed.slice(0, 3).map((f: any) => `${f.name} (${f.reason})`).join('; ')}${failed.length > 3 ? '…' : ''}` : ''}`,
+        failed.length ? 'info' : 'success');
+      await load(true);
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Failed to read the files again', 'error');
+    } finally {
+      setRereadingAll(false);
+    }
+  }
 
   async function uploadFiles(files: FileList | File[]) {
     const list = Array.from(files);
@@ -159,6 +226,7 @@ export default function TechnologyOperationDetailPage() {
         net_amount: draft.net_amount === '' ? 0 : Number(draft.net_amount),
         vat_amount: draft.vat_amount === '' ? null : Number(draft.vat_amount),
         total_amount: draft.total_amount === '' ? null : Number(draft.total_amount),
+        expense_category: draft.expense_category || null,
       };
       if (editingId === 'new') {
         const { data } = await api.post(`/technology-operations/${id}/expenses`, body);
@@ -242,7 +310,8 @@ export default function TechnologyOperationDetailPage() {
   function generateInvoice() {
     const ids = [...selected];
     if (!ids.length) { addToast('Tick the expenses to invoice', 'error'); return; }
-    navigate(`/invoices/documents/new?to_id=${id}&expense_ids=${ids.join(',')}`);
+    try { localStorage.setItem('to.invoiceGroup', groupBy); } catch { /* not remembered */ }
+    navigate(`/invoices/documents/new?to_id=${id}&expense_ids=${ids.join(',')}&group=${groupBy}`);
   }
 
   if (loading || !op) {
@@ -256,6 +325,18 @@ export default function TechnologyOperationDetailPage() {
   const totalEur = op.expenses.reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
   const selectedEur = op.expenses.filter(e => selected.has(e.id)).reduce((s, e) => s + (e.eur_amount ?? e.net_amount ?? 0), 0);
   const dash = <span className="text-gray-300">—</span>;
+  // Expenses by month, oldest first; undated ones last
+  const byMonth: Array<[string, Expense[]]> = (() => {
+    const map = new Map<string, Expense[]>();
+    const sorted = [...op.expenses].sort((a, b) => (a.expense_date ? 0 : 1) - (b.expense_date ? 0 : 1)
+      || String(a.expense_date || '').localeCompare(String(b.expense_date || '')) || a.id - b.id);
+    for (const e of sorted) {
+      const key = e.expense_date && /^\d{4}-\d{2}/.test(e.expense_date) ? e.expense_date.slice(0, 7) : 'none';
+      map.set(key, [...(map.get(key) || []), e]);
+    }
+    return [...map.entries()];
+  })();
+  const unread = op.expenses.filter(e => !e.net_amount && e.invoice_status !== 'final' && (e.file_path || e.demo_invoice_id)).length;
 
   const editRow = (
     <>
@@ -264,6 +345,17 @@ export default function TechnologyOperationDetailPage() {
       <td className="px-2 py-2"><input value={draft.supplier_name} onChange={e => setDraft({ ...draft, supplier_name: e.target.value })} placeholder="Supplier" className={cellInput} /></td>
       <td className="px-2 py-2"><input value={draft.reference} onChange={e => setDraft({ ...draft, reference: e.target.value })} placeholder="Invoice no." className={cellInput} /></td>
       <td className="px-2 py-2"><input value={draft.description} onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder="What it was for" className={cellInput} /></td>
+      <td className="px-2 py-2">
+        <select value={draft.expense_category} className={cellInput}
+          onChange={async e => {
+            if (e.target.value === '__new') { const added = await newCategory(); if (added) setDraft(d => ({ ...d, expense_category: added })); return; }
+            setDraft({ ...draft, expense_category: e.target.value });
+          }}>
+          <option value="">—</option>
+          {categories.map(c => <option key={c} value={c}>{c}</option>)}
+          <option value="__new">+ New category…</option>
+        </select>
+      </td>
       <td className="px-2 py-2"><input type="number" step="any" value={draft.net_amount} onChange={e => setDraft({ ...draft, net_amount: e.target.value })} className={`${cellInput} text-right`} /></td>
       <td className="px-2 py-2"><input type="number" step="any" value={draft.vat_amount} onChange={e => setDraft({ ...draft, vat_amount: e.target.value })} className={`${cellInput} text-right`} /></td>
       <td className="px-2 py-2"><input type="number" step="any" value={draft.total_amount} onChange={e => setDraft({ ...draft, total_amount: e.target.value })} className={`${cellInput} text-right`} /></td>
@@ -325,6 +417,12 @@ export default function TechnologyOperationDetailPage() {
         <div className="px-5 py-3.5 border-b border-gray-100 flex flex-wrap items-center gap-2">
           <Receipt size={16} className="text-gray-400" />
           <h2 className="font-semibold text-gray-800 text-sm flex-1">Expenses ({op.expenses.length})</h2>
+          {unread > 0 && (
+            <Button variant="secondary" size="sm" onClick={rereadUnread} disabled={rereadingAll}
+              title="Read every expense without an amount again with the AI">
+              {rereadingAll ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Re-read {unread} without amount
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => startEdit(null)} disabled={editingId !== null}><Plus size={14} /> Add manually</Button>
           <Button variant="secondary" size="sm" onClick={() => fileInput.current?.click()} disabled={uploading > 0}>
             {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Upload
@@ -343,7 +441,7 @@ export default function TechnologyOperationDetailPage() {
         >
           {uploading
             ? <span className="inline-flex items-center gap-2 text-gray-600"><Loader2 size={14} className="animate-spin" /> Reading {uploading} file{uploading === 1 ? '' : 's'}…</span>
-            : <>Drop supplier invoices / receipts here (PDF or images, several at once) — supplier, date, number and amounts are read automatically. Invoices uploaded in Supplier Invoices → Project Expenses under this project appear here by themselves.</>}
+            : <>Drop supplier invoices / receipts here (PDF or images, several at once) — supplier, date, number and amounts are read automatically. Invoices uploaded in Supplier Invoices → Project Expenses under this project appear here by themselves (editing one here changes it there too).</>}
         </div>
 
         <div className="overflow-x-auto p-5 pt-3">
@@ -362,6 +460,7 @@ export default function TechnologyOperationDetailPage() {
                   <th className="px-2 py-2">Supplier</th>
                   <th className="px-2 py-2">Reference</th>
                   <th className="px-2 py-2">Description</th>
+                  <th className="px-2 py-2">Category</th>
                   <th className="px-2 py-2 text-right">Net</th>
                   <th className="px-2 py-2 text-right">VAT</th>
                   <th className="px-2 py-2 text-right">Total</th>
@@ -372,7 +471,15 @@ export default function TechnologyOperationDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {op.expenses.map(e => (
+                {byMonth.flatMap(([month, list]) => [
+                  <tr key={`m-${month}`} className="bg-gray-50">
+                    <td colSpan={10} className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                      {monthLabel(month)} <span className="font-normal normal-case text-gray-400">· {list.length} expense{list.length === 1 ? '' : 's'}</span>
+                    </td>
+                    <td className="px-2 py-1.5 text-right text-[11px] font-semibold text-gray-600 whitespace-nowrap">€{money(list.reduce((t, x) => t + (x.eur_amount ?? x.net_amount ?? 0), 0))}</td>
+                    <td colSpan={2} />
+                  </tr>,
+                  ...list.map(e => (
                   <tr key={e.id} className={editingId === e.id ? 'bg-primary-50/40' : 'hover:bg-gray-50'}>
                     {editingId === e.id ? editRow : (
                       <>
@@ -386,7 +493,7 @@ export default function TechnologyOperationDetailPage() {
                           {e.supplier_name || dash}
                           {e.demo_invoice_id && (
                             <Link to="/supplier-invoices?tab=project" className="ml-1 rounded-full bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:underline"
-                              title="From Supplier Invoices → Project Expenses — edit or delete it there">Project expense</Link>
+                              title="From Supplier Invoices → Project Expenses — an edit or delete here changes it there too">Project expense</Link>
                           )}
                           {e.read_warning && (
                             <span className="ml-1 inline-flex items-center gap-0.5 text-red-600" title={e.read_warning}>
@@ -396,6 +503,15 @@ export default function TechnologyOperationDetailPage() {
                         </td>
                         <td className="px-2 py-2 text-gray-700">{e.reference || dash}</td>
                         <td className="px-2 py-2 text-gray-700 max-w-[14rem] truncate" title={e.description || ''}>{e.description || dash}</td>
+                        <td className="px-2 py-2">
+                          <select value={e.expense_category || ''} onChange={ev => setCategory(e, ev.target.value)}
+                            className={`rounded border px-1 py-0.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-primary-500 ${e.expense_category ? 'border-gray-200 text-gray-700' : 'border-amber-200 bg-amber-50 text-amber-700'}`}
+                            title="Expense category">
+                            <option value="">— choose —</option>
+                            {[...new Set([...categories, ...(e.expense_category ? [e.expense_category] : [])])].map(c => <option key={c} value={c}>{c}</option>)}
+                            <option value="__new">+ New category…</option>
+                          </select>
+                        </td>
                         <td className="px-2 py-2 text-right text-gray-900 whitespace-nowrap">{money(e.net_amount)}</td>
                         <td className="px-2 py-2 text-right text-gray-600 whitespace-nowrap">{e.vat_amount != null ? money(e.vat_amount) : dash}</td>
                         <td className="px-2 py-2 text-right text-gray-600 whitespace-nowrap">{e.total_amount != null ? money(e.total_amount) : dash}</td>
@@ -418,23 +534,30 @@ export default function TechnologyOperationDetailPage() {
                             <button onClick={() => preview.open({ fileName: e.file_name || 'expense', filePath: e.file_path!, subfolder: 'technology-expenses' })}
                               className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="View file"><Eye size={14} /></button>
                           )}
-                          {!e.demo_invoice_id && <>
-                          <button onClick={() => startEdit(e)} disabled={editingId !== null} className="p-1.5 rounded text-gray-400 hover:text-primary-600 disabled:opacity-40" title="Edit"><Pencil size={14} /></button>
+                          {(e.file_path || e.demo_invoice_id) && e.invoice_status !== 'final' && (!e.net_amount || e.read_warning) && (
+                            <button onClick={() => reread(e)} disabled={rereading.has(e.id)} className="p-1.5 rounded text-amber-500 hover:text-primary-600 disabled:opacity-40"
+                              title="Read the file again with the AI">
+                              {rereading.has(e.id) ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                            </button>
+                          )}
+                          <button onClick={() => startEdit(e)} disabled={editingId !== null || e.invoice_status === 'final'}
+                            className="p-1.5 rounded text-gray-400 hover:text-primary-600 disabled:opacity-40"
+                            title={e.invoice_status === 'final' ? `On invoice ${e.invoice_number}` : e.demo_invoice_id ? 'Edit (also changes the supplier invoice)' : 'Edit'}><Pencil size={14} /></button>
                           <button onClick={() => setDeleteExpense(e)} disabled={e.invoice_status === 'final'}
                             className="p-1.5 rounded text-gray-400 hover:text-red-600 disabled:opacity-40"
                             title={e.invoice_status === 'final' ? `On invoice ${e.invoice_number}` : 'Delete'}><Trash2 size={14} /></button>
-                          </>}
                         </td>
                       </>
                     )}
                   </tr>
-                ))}
+                  )),
+                ])}
                 {editingId === 'new' && <tr className="bg-primary-50/40">{editRow}</tr>}
               </tbody>
               {op.expenses.length > 0 && (
                 <tfoot>
                   <tr className="border-t border-gray-200 font-semibold text-gray-900">
-                    <td colSpan={9} className="px-2 py-2 text-right">Total (EUR)</td>
+                    <td colSpan={10} className="px-2 py-2 text-right">Total (EUR)</td>
                     <td className="px-2 py-2 text-right whitespace-nowrap">€{money(totalEur)}</td>
                     <td colSpan={2} />
                   </tr>
@@ -450,9 +573,17 @@ export default function TechnologyOperationDetailPage() {
               ? <><strong>{selected.size}</strong> expense{selected.size === 1 ? '' : 's'} ticked · €{money(selectedEur)} at cost</>
               : uninvoiced.length ? 'Tick the expenses to invoice.' : 'Every expense is invoiced.'}
           </p>
-          <Button size="sm" onClick={generateInvoice} disabled={!selected.size}>
-            <FileText size={14} /> Generate invoice
-          </Button>
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-gray-500">Invoice lines</label>
+            <select value={groupBy} onChange={e => setGroupBy(e.target.value as 'category' | 'expense')}
+              className="rounded-lg border border-gray-300 px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-primary-500">
+              <option value="category">One per category (total)</option>
+              <option value="expense">One per expense</option>
+            </select>
+            <Button size="sm" onClick={generateInvoice} disabled={!selected.size}>
+              <FileText size={14} /> Generate invoice
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -536,7 +667,7 @@ export default function TechnologyOperationDetailPage() {
         onClose={() => setDeleteExpense(null)}
         onConfirm={() => deleteExpense && removeExpense(deleteExpense)}
         title="Delete expense"
-        message={`Delete ${deleteExpense?.supplier_name || 'this expense'}${deleteExpense?.reference ? ` ${deleteExpense.reference}` : ''}?${deleteExpense?.file_path ? ' The file goes to the Archive.' : ''}`}
+        message={`Delete ${deleteExpense?.supplier_name || 'this expense'}${deleteExpense?.reference ? ` ${deleteExpense.reference}` : ''}?${deleteExpense?.demo_invoice_id ? ' It is also deleted from Supplier Invoices → Project Expenses.' : ''}${deleteExpense?.file_path ? ' The file goes to the Archive.' : ''}`}
         confirmLabel="Delete"
       />
       <ConfirmDialog

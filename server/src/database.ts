@@ -2423,6 +2423,8 @@ export async function initializeDatabase() {
   // Project expenses: supplier invoices (domain 'project') mirrored as technology operation expenses
   try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN to_id INTEGER`); } catch (_) { /* column may already exist */ }
   try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN demo_invoice_id INTEGER`); } catch (_) { /* column may already exist */ }
+  // Admin / Employees / Consumables / Logistics … (lib/expenseCategories.ts)
+  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN expense_category TEXT`); } catch (_) { /* column may already exist */ }
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tech_expenses_demo_invoice ON technology_expenses(demo_invoice_id)`); } catch (_) {}
 
   // Purchase operations (PO<year><nnnn>): a purchase from a supplier, its PO + the supplier's documents (routes/purchase-operations.ts)

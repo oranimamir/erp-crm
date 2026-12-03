@@ -12,6 +12,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import db from '../database.js';
+import { guessExpenseCategory } from './expenseCategories.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uploadsBase = process.env.UPLOADS_PATH || path.join(__dirname, '..', '..', 'uploads');
@@ -103,7 +104,8 @@ export function syncProjectExpenses(): void {
       const net = Number(inv.amount) || 0;
       const vat = inv.vat_amount == null ? null : Number(inv.vat_amount);
       const fields = {
-        to_id: toId, expense_date: inv.issue_date || null, supplier_name: inv.supplier || null, reference: inv.invoice_id || null,
+        // A date read as nonsense (8919-29-86) shows as blank, to be filled in
+        to_id: toId, expense_date: /^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(inv.issue_date || '')) ? inv.issue_date : null, supplier_name: inv.supplier || null, reference: inv.invoice_id || null,
         net_amount: net, vat_amount: vat, total_amount: Math.round((net + (vat || 0)) * 100) / 100,
         currency: (inv.currency || 'EUR').toUpperCase(),
         fx_rate: inv.fx_rate ?? ((inv.currency || 'EUR').toUpperCase() === 'EUR' ? 1 : null),
@@ -114,11 +116,12 @@ export function syncProjectExpenses(): void {
         const file = copyPdf(pdf);
         db.prepare(`
           INSERT INTO technology_expenses (to_id, expense_date, supplier_name, reference, net_amount, vat_amount, total_amount,
-            currency, fx_rate, eur_amount, file_path, file_name, sha256, read_by, demo_invoice_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'project', ?)
+            currency, fx_rate, eur_amount, file_path, file_name, sha256, read_by, demo_invoice_id, expense_category)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'project', ?, ?)
         `).run(fields.to_id, fields.expense_date, fields.supplier_name, fields.reference, fields.net_amount, fields.vat_amount,
           fields.total_amount, fields.currency, fields.fx_rate, fields.eur_amount, file.file_path,
-          file.file_path ? (inv.pdf_filename || `${inv.invoice_id || 'invoice'}.pdf`) : null, file.sha, inv.id);
+          file.file_path ? (inv.pdf_filename || `${inv.invoice_id || 'invoice'}.pdf`) : null, file.sha, inv.id,
+          guessExpenseCategory(inv.supplier, inv.invoice_id, inv.pdf_filename));
         changed = true;
         continue;
       }

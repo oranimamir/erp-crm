@@ -60,6 +60,8 @@ interface InvData {
   payment_terms: string;
   incoterm: string;
   remarks: string;
+  /** What the invoice covers, printed above the lines */
+  invoice_description: string;
   notes: string;
   freight: string;
   vat: string;
@@ -97,7 +99,7 @@ const FORM_KEYS = [
   'doc_number', 'doc_date', 'sq_number', 'our_ref', 'po_number', 'operation_number',
   'client_code', 'attention', 'product_reference', 'client_name', 'billing_address',
   'client_contact', 'client_phone', 'tax_id', 'eori', 'contact_email', 'delivery', 'delivery_address',
-  'delivery_contact', 'delivery_date_text', 'payment_terms', 'incoterm', 'remarks',
+  'delivery_contact', 'delivery_date_text', 'payment_terms', 'incoterm', 'remarks', 'invoice_description',
   'notes', 'freight', 'vat', 'insurance', 'manufacturer', 'country_of_origin', 'terms',
 ] as const;
 
@@ -115,7 +117,7 @@ const blankData = (): InvData => ({
   client_contact: '', client_phone: '', tax_id: '', eori: '', contact_email: '',
   items: [emptyLine(1)],
   delivery: '', delivery_address: '', delivery_contact: '', delivery_date_text: '',
-  payment_terms: '', incoterm: '', remarks: '', notes: '',
+  payment_terms: '', incoterm: '', remarks: '', invoice_description: '', notes: '',
   freight: '0', vat: '0', insurance: '0',
   manufacturer: '', country_of_origin: '', terms: '',
 });
@@ -241,7 +243,7 @@ export default function InvoiceDocumentPage() {
   const isTech = !!(toIdParam || toId);
   /** What the draft is prepared from: the technology operation, the NCO, else the order. */
   const sourceParams = () => (toIdParam || toId)
-    ? { to_id: toIdParam || toId, ...(expenseIdsParam ? { expense_ids: expenseIdsParam } : {}) }
+    ? { to_id: toIdParam || toId, ...(expenseIdsParam ? { expense_ids: expenseIdsParam } : {}), ...(params.get('group') ? { group: params.get('group') } : {}) }
     : (ncoIdParam || ncoId) ? { nco_id: ncoIdParam || ncoId } : { order_id: orderIdParam || orderId };
   const [operationId, setOperationId] = useState<number | null>(operationIdParam ? Number(operationIdParam) : null);
 
@@ -755,6 +757,9 @@ export default function InvoiceDocumentPage() {
               <Field label="Attention" value={form.attention} onChange={v => set('attention', v)} />
               <Field label="Product reference" value={form.product_reference} onChange={v => set('product_reference', v)}
                 placeholder="Ethyl Circulac EF99" className="sm:col-span-2" />
+              <AreaField label="Invoice description (printed above the lines)" value={form.invoice_description} onChange={v => set('invoice_description', v)}
+                className="sm:col-span-2" rows={2}
+                placeholder={isTech ? 'e.g. Pilot plant trial — reimbursement of expenses, October–November 2026' : 'What this invoice covers (optional)'} />
             </div>
             <p className="mt-3 text-xs text-gray-400">
               Only the rows your layout lists are printed — open <strong className="text-gray-500">Invoice format</strong> to change them.

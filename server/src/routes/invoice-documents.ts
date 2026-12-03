@@ -732,8 +732,8 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
 
   // Each expense at cost: its net amount in the invoice currency
   let invoiceRate: number | null = null;
-  const items = [];
-  for (const [i, e] of expenses.entries()) {
+  const converted: Array<{ e: any; price: number; note: string }> = [];
+  for (const e of expenses) {
     const net = Number(e.net_amount) || 0;
     const from = String(e.currency || 'EUR').toUpperCase();
     let price = net;
@@ -752,23 +752,41 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
         note = `${from} amount — convert to ${currency}`;
       }
     }
-    const name = [e.description || 'Expense', e.supplier_name].filter(Boolean).join(' — ');
-    items.push({
-      line: i + 1,
-      reference: e.reference || '',
-      commercial_name: e.expense_date ? `${name}, ${ddmmyyyy(e.expense_date)}` : name,
-      packaging: '',
-      quantity: 1,
-      quantity_unit: '',
-      unit_price: price,
-      currency,
-      hs_code: '',
-      description: '',
-      lots: [],
-      lot: '',
-      note,
-    });
+    converted.push({ e, price, note });
   }
+  const period = (list: any[]) => {
+    const dates = list.map(x => x.expense_date).filter(Boolean).sort();
+    if (!dates.length) return '';
+    return dates[0] === dates[dates.length - 1] ? ddmmyyyy(dates[0]) : `${ddmmyyyy(dates[0])} – ${ddmmyyyy(dates[dates.length - 1])}`;
+  };
+  const items: any[] = [];
+  const blankLine = { reference: '', packaging: '', quantity: 1, quantity_unit: '', currency, hs_code: '', description: '', lots: [], lot: '' };
+  // Default: one line per expense category, its total (?group=expense: one line per expense, as before)
+  if (String(req.query.group || 'category') === 'expense') {
+    for (const { e, price, note } of converted) {
+      const name = [e.description || 'Expense', e.supplier_name].filter(Boolean).join(' — ');
+      items.push({ ...blankLine, line: items.length + 1, reference: e.reference || '',
+        commercial_name: e.expense_date ? `${name}, ${ddmmyyyy(e.expense_date)}` : name, unit_price: price, note });
+    }
+  } else {
+    const groups = new Map<string, typeof converted>();
+    for (const c of converted) {
+      const key = c.e.expense_category || 'Other expenses';
+      groups.set(key, [...(groups.get(key) || []), c]);
+    }
+    for (const [cat, list] of [...groups.entries()].sort((a, b) => (a[0] === 'Other expenses' ? 1 : b[0] === 'Other expenses' ? -1 : a[0].localeCompare(b[0])))) {
+      const total = Math.round(list.reduce((s2, c) => s2 + c.price, 0) * 100) / 100;
+      const when = period(list.map(c => c.e));
+      const unconverted = list.filter(c => /convert to/.test(c.note)).length;
+      items.push({ ...blankLine, line: items.length + 1,
+        commercial_name: cat,
+        description: list.map(c => [c.e.supplier_name, c.e.reference].filter(Boolean).join(' ') || 'Expense').join(', ').slice(0, 400),
+        unit_price: total,
+        note: [`${list.length} expense${list.length === 1 ? '' : 's'}${when ? `, ${when}` : ''}`, unconverted ? `${unconverted} not converted to ${currency} — check` : ''].filter(Boolean).join(' · '),
+      });
+    }
+  }
+  const allPeriod = period(expenses);
 
   const draft = {
     ...issuer,
@@ -789,6 +807,8 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
     delivery_date_text: '',
     payment_terms: invDefaults.payment_terms || '',
     remarks: tech.title ? `Reimbursement of expenses — ${tech.title}` : 'Reimbursement of expenses',
+    // What the invoice covers, printed above the lines (editable on the form)
+    invoice_description: `${tech.title ? `${tech.title} — ` : ''}reimbursement of expenses${allPeriod ? `, ${allPeriod}` : ''}`,
     product_reference: '',
     freight: 0,
     vat: 0,

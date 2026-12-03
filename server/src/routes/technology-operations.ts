@@ -1,5 +1,7 @@
 import { Router, Request, Response } from 'express';
 import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import db from '../database.js';
 import { isEntityCode } from '../lib/companyEntity.js';
@@ -10,7 +12,8 @@ import { AiBudgetError } from '../lib/aiBudget.js';
 import { readSupplierInvoice, isCreditError, invoiceReaderConfigured, isPdf, pdfText } from '../lib/supplierInvoiceReader.js';
 import { decideCurrency, isChineseSupplier } from '../lib/invoiceCurrency.js';
 import { uploadTechnologyExpense } from '../middleware/upload.js';
-import { parsePDFInvoice, invoiceCategories } from './demo-expenses.js';
+import { parsePDFInvoice, invoiceCategories, removeDemoInvoice, rereadDemoInvoice } from './demo-expenses.js';
+import { expenseCategories, addExpenseCategory, knownCategory, guessExpenseCategory } from '../lib/expenseCategories.js';
 import { deleteInvoiceDocument } from './invoice-documents.js';
 import { todayISO } from '../lib/today.js';
 import { syncProjectExpenses, relabelProject } from '../lib/projectExpenses.js';
@@ -292,8 +295,8 @@ async function eurOf(net: number, currency: string, date: string | null): Promis
 let creditOutUntil = 0;
 
 /** readExpenseRaw with the currency rules (Chinese suppliers invoice in USD, a code in the text counts). */
-async function readExpense(buf: Buffer, fileName: string, sha: string) {
-  const r = await readExpenseRaw(buf, fileName, sha);
+async function readExpense(buf: Buffer, fileName: string, sha: string, force = false) {
+  const r = await readExpenseRaw(buf, fileName, sha, force);
   const text = isPdf(buf) ? (await pdfText(buf)).text : '';
   const read = r.read_by === 'ai' ? r.currency : (r.currency === 'EUR' ? null : r.currency);
   const d = decideCurrency(read, text, isChineseSupplier({ name: r.supplier_name, country: (r as any).supplier_country, text }));
@@ -304,11 +307,11 @@ async function readExpense(buf: Buffer, fileName: string, sha: string) {
 }
 
 /** What an uploaded expense says: Claude first (cached by sha256, within the AI budget), the basic reader otherwise. */
-async function readExpenseRaw(buf: Buffer, fileName: string, sha: string) {
+async function readExpenseRaw(buf: Buffer, fileName: string, sha: string, force = false) {
   let warning: string | null = null;
   if (invoiceReaderConfigured() && Date.now() >= creditOutUntil) {
     try {
-      const x = await readSupplierInvoice({ fileHash: sha, file: buf, categories: invoiceCategories() });
+      const x = await readSupplierInvoice({ fileHash: sha, file: buf, categories: invoiceCategories(), force });
       if (x) {
         const sign = x.is_credit_note ? -1 : 1;
         const net = x.net_amount ?? (x.total_amount != null && x.vat_amount != null ? x.total_amount - x.vat_amount : x.total_amount);
@@ -359,6 +362,7 @@ function expenseFields(body: any, existing: any = {}) {
     net_amount: numOrNull(pick('net_amount')) ?? 0,
     vat_amount: numOrNull(pick('vat_amount')),
     total_amount: numOrNull(pick('total_amount')),
+    expense_category: knownCategory(pick('expense_category')),
   };
 }
 
@@ -381,10 +385,11 @@ router.post('/:id/expenses', uploadTechnologyExpense.array('files', 50), async (
     const fx = await eurOf(f.net_amount, f.currency, f.expense_date);
     const result = db.prepare(`
       INSERT INTO technology_expenses (to_id, expense_date, supplier_name, reference, description, net_amount, vat_amount, total_amount,
-        currency, fx_rate, eur_amount, read_by, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)
+        currency, fx_rate, eur_amount, read_by, created_by, expense_category)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)
     `).run(to.id, f.expense_date || todayISO(), f.supplier_name, f.reference, f.description, f.net_amount, f.vat_amount, f.total_amount,
-      f.currency, fx.fx_rate, fx.eur_amount, req.user?.userId ?? null);
+      f.currency, fx.fx_rate, fx.eur_amount, req.user?.userId ?? null,
+      f.expense_category ?? guessExpenseCategory(f.supplier_name, f.description, f.reference));
     added.push(Number(result.lastInsertRowid));
   }
   for (const file of files) {
@@ -395,10 +400,11 @@ router.post('/:id/expenses', uploadTechnologyExpense.array('files', 50), async (
     const fx = await eurOf(r.net_amount, r.currency, r.expense_date);
     const result = db.prepare(`
       INSERT INTO technology_expenses (to_id, expense_date, supplier_name, reference, description, net_amount, vat_amount, total_amount,
-        currency, fx_rate, eur_amount, file_path, file_name, sha256, read_by, read_warning, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        currency, fx_rate, eur_amount, file_path, file_name, sha256, read_by, read_warning, created_by, expense_category)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(to.id, r.expense_date, r.supplier_name, r.reference, r.description, round2(r.net_amount), r.vat_amount, r.total_amount,
-      r.currency, fx.fx_rate, fx.eur_amount, file.filename, file.originalname, sha, r.read_by, r.read_warning, req.user?.userId ?? null);
+      r.currency, fx.fx_rate, fx.eur_amount, file.filename, file.originalname, sha, r.read_by, r.read_warning, req.user?.userId ?? null,
+      guessExpenseCategory(r.supplier_name, r.description, r.reference, file.originalname));
     added.push(Number(result.lastInsertRowid));
   }
   notifyAdmin({
@@ -415,15 +421,40 @@ router.post('/:id/expenses', uploadTechnologyExpense.array('files', 50), async (
 router.put('/:id/expenses/:expenseId', async (req: Request, res: Response) => {
   const existing = db.prepare('SELECT * FROM technology_expenses WHERE id = ? AND to_id = ?').get(Number(req.params.expenseId), Number(req.params.id)) as any;
   if (!existing) { res.status(404).json({ error: 'Expense not found' }); return; }
-  if (existing.demo_invoice_id) { res.status(400).json({ error: 'This expense comes from Supplier Invoices → Project expenses — edit it there' }); return; }
+  const billed = existing.invoice_document_id
+    ? (db.prepare("SELECT invoice_number FROM invoice_documents WHERE id = ? AND status = 'final'").get(existing.invoice_document_id) as any)
+    : null;
   const f = expenseFields(req.body || {}, existing);
+  // Only the category may change on an expense already on a generated invoice
+  if (billed) {
+    const onlyCategory = Object.keys(req.body || {}).every(k => k === 'expense_category');
+    if (!onlyCategory) { res.status(400).json({ error: `This expense is on invoice ${billed.invoice_number} — its amounts can't change any more` }); return; }
+    db.prepare('UPDATE technology_expenses SET expense_category = ? WHERE id = ?').run(f.expense_category, existing.id);
+    res.json(db.prepare(`${EXPENSE_SELECT} WHERE e.id = ?`).get(existing.id));
+    return;
+  }
   const fx = await eurOf(f.net_amount, f.currency, f.expense_date);
+  if (existing.demo_invoice_id) {
+    // A project expense: the supplier invoice is the source — the edit goes there, the mirror follows
+    const vatEur = f.vat_amount != null && fx.fx_rate != null ? round2(f.vat_amount * fx.fx_rate) : null;
+    db.prepare(`UPDATE demo_invoices SET issue_date = COALESCE(?, issue_date), month = COALESCE(?, month), supplier = COALESCE(?, supplier),
+        invoice_id = COALESCE(?, invoice_id), amount = ?, vat_amount = ?, currency = ?, fx_rate = ?, eur_amount = ?, vat_eur_amount = ?
+      WHERE id = ?`)
+      .run(f.expense_date, f.expense_date ? f.expense_date.slice(0, 7) : null, f.supplier_name, f.reference,
+        f.net_amount, f.vat_amount ?? 0, f.currency, fx.fx_rate, fx.eur_amount, vatEur, existing.demo_invoice_id);
+    syncProjectExpenses();
+    db.prepare('UPDATE technology_expenses SET description = ?, total_amount = COALESCE(?, total_amount), expense_category = ?, read_warning = NULL WHERE id = ?')
+      .run(f.description, f.total_amount, f.expense_category, existing.id);
+    db.saveToDisk();
+    res.json(db.prepare(`${EXPENSE_SELECT} WHERE e.id = ?`).get(existing.id));
+    return;
+  }
   db.prepare(`
     UPDATE technology_expenses SET expense_date = ?, supplier_name = ?, reference = ?, description = ?, net_amount = ?, vat_amount = ?,
-      total_amount = ?, currency = ?, fx_rate = ?, eur_amount = ?, read_warning = NULL
+      total_amount = ?, currency = ?, fx_rate = ?, eur_amount = ?, expense_category = ?, read_warning = NULL
     WHERE id = ?
   `).run(f.expense_date, f.supplier_name, f.reference, f.description, f.net_amount, f.vat_amount, f.total_amount,
-    f.currency, fx.fx_rate, fx.eur_amount, existing.id);
+    f.currency, fx.fx_rate, fx.eur_amount, f.expense_category, existing.id);
   res.json(db.prepare(`${EXPENSE_SELECT} WHERE e.id = ?`).get(existing.id));
 });
 
@@ -431,9 +462,19 @@ router.put('/:id/expenses/:expenseId', async (req: Request, res: Response) => {
 router.delete('/:id/expenses/:expenseId', (req: Request, res: Response) => {
   const expense = db.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.to_id = ?`).get(Number(req.params.expenseId), Number(req.params.id)) as any;
   if (!expense) { res.status(404).json({ error: 'Expense not found' }); return; }
-  if (expense.demo_invoice_id) { res.status(400).json({ error: 'This expense comes from Supplier Invoices → Project expenses — delete it there, or move it to another project' }); return; }
   if (expense.invoice_document_id && expense.invoice_status === 'final') {
     res.status(400).json({ error: `This expense is on invoice ${expense.invoice_number} — remove it from the invoice first` });
+    return;
+  }
+  if (expense.demo_invoice_id) {
+    // A project expense: deleting it deletes its supplier invoice (PDF to the Archive); the mirror goes with it
+    const inv = db.prepare('SELECT id, batch_id FROM demo_invoices WHERE id = ?').get(expense.demo_invoice_id) as any;
+    if (inv) removeDemoInvoice(inv, req);
+    syncProjectExpenses();
+    db.saveToDisk();
+    const to = loadTo(expense.to_id);
+    notifyAdmin({ action: 'deleted', entity: 'Technology Operation Expense', label: `${to?.to_number || ''} — ${expense.supplier_name || expense.reference || 'project expense'}`, ...who(req) });
+    res.json({ ok: true });
     return;
   }
   const to = loadTo(expense.to_id);
@@ -443,6 +484,92 @@ router.delete('/:id/expenses/:expenseId', (req: Request, res: Response) => {
   db.prepare('DELETE FROM technology_expenses WHERE id = ?').run(expense.id);
   notifyAdmin({ action: 'deleted', entity: 'Technology Operation Expense', label: `${to?.to_number || ''} — ${expense.file_name || expense.supplier_name || 'expense'}`, ...who(req) });
   res.json({ ok: true });
+});
+
+/** Why an expense could not be read by the AI, in words. */
+function problemText(p?: string | null): string {
+  switch (p) {
+    case 'limit': return 'the monthly AI spending limit is reached (Settings → AI reading)';
+    case 'credit': return 'the AI account is out of credit';
+    case 'not_configured': return 'AI reading is not set up on the server';
+    case 'no_file': return 'there is no file to read';
+    case 'unreadable': return 'the AI could not find an invoice in the file';
+    default: return 'the AI reading failed';
+  }
+}
+
+/** Reads one expense again (AI, forced). Project expenses are re-read at their supplier invoice. */
+async function rereadExpense(e: any): Promise<{ ok: boolean; reason?: string }> {
+  if (e.demo_invoice_id) {
+    const r = await rereadDemoInvoice(e.demo_invoice_id);
+    syncProjectExpenses();
+    if (r.ok) {
+      const fresh = db.prepare('SELECT supplier_name, description, reference FROM technology_expenses WHERE id = ?').get(e.id) as any;
+      if (!e.expense_category && fresh) {
+        db.prepare('UPDATE technology_expenses SET expense_category = ? WHERE id = ?').run(guessExpenseCategory(fresh.supplier_name, fresh.description, fresh.reference), e.id);
+      }
+    }
+    return r.ok ? { ok: true } : { ok: false, reason: r.problem ? problemText(r.problem) : 'no amount was found on it' };
+  }
+  if (!e.file_path || !/^[a-zA-Z0-9._-]+$/.test(e.file_path)) return { ok: false, reason: problemText('no_file') };
+  const full = resolveExpenseFile(e.file_path);
+  if (!full) return { ok: false, reason: problemText('no_file') };
+  const buf = fs.readFileSync(full);
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  const r = await readExpense(buf, e.file_name || 'expense', sha, true);
+  if (r.read_by !== 'ai') return { ok: false, reason: r.read_warning || problemText('error') };
+  const fx = await eurOf(r.net_amount, r.currency, r.expense_date);
+  db.prepare(`UPDATE technology_expenses SET expense_date = COALESCE(?, expense_date), supplier_name = COALESCE(?, supplier_name), reference = COALESCE(?, reference),
+      description = COALESCE(?, description), net_amount = ?, vat_amount = ?, total_amount = ?, currency = ?, fx_rate = ?, eur_amount = ?,
+      read_by = 'ai', read_warning = ?, expense_category = COALESCE(expense_category, ?) WHERE id = ?`)
+    .run(r.expense_date, r.supplier_name, r.reference, r.description, round2(r.net_amount), r.vat_amount, r.total_amount, r.currency,
+      fx.fx_rate, fx.eur_amount, r.read_warning, guessExpenseCategory(r.supplier_name, r.description, r.reference), e.id);
+  return r.net_amount ? { ok: true } : { ok: false, reason: 'no amount was found on it' };
+}
+
+function resolveExpenseFile(name: string): string | null {
+  const dir = path.join(process.env.UPLOADS_PATH || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads'), 'technology-expenses');
+  const full = path.join(dir, name);
+  return fs.existsSync(full) ? full : null;
+}
+
+// POST /api/technology-operations/:id/expenses/:expenseId/reread — read the file again with the AI
+router.post('/:id/expenses/:expenseId/reread', async (req: Request, res: Response) => {
+  const e = db.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.to_id = ?`).get(Number(req.params.expenseId), Number(req.params.id)) as any;
+  if (!e) { res.status(404).json({ error: 'Expense not found' }); return; }
+  if (e.invoice_status === 'final') { res.status(400).json({ error: `This expense is on invoice ${e.invoice_number}` }); return; }
+  const r = await rereadExpense(e);
+  db.saveToDisk();
+  const row = db.prepare(`${EXPENSE_SELECT} WHERE e.id = ? OR e.demo_invoice_id = ?`).get(e.id, e.demo_invoice_id ?? -1);
+  res.json({ ok: r.ok, reason: r.reason || null, expense: row });
+});
+
+// POST /api/technology-operations/:id/expenses/reread-unread — every expense with no amount, read again
+router.post('/:id/expenses/reread-unread', async (req: Request, res: Response) => {
+  const rows = db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? AND COALESCE(e.net_amount, 0) = 0 AND COALESCE(d.status, '') != 'final'`).all(Number(req.params.id)) as any[];
+  let fixed = 0;
+  const failed: Array<{ id: number; name: string; reason: string }> = [];
+  for (const e of rows) {
+    try {
+      const r = await rereadExpense(e);
+      if (r.ok) fixed++;
+      else failed.push({ id: e.id, name: e.reference || e.file_name || `#${e.id}`, reason: r.reason || 'not read' });
+      // The AI is out (limit / credit / not set up): no point trying the rest
+      if (!r.ok && /limit|credit|not set up/.test(r.reason || '')) break;
+    } catch (err: any) {
+      failed.push({ id: e.id, name: e.reference || e.file_name || `#${e.id}`, reason: err?.message || 'reading failed' });
+    }
+  }
+  db.saveToDisk();
+  res.json({ tried: rows.length, fixed, failed });
+});
+
+// GET /api/technology-operations/expense-categories · POST {name} adds one
+router.get('/expense-categories/list', (_req: Request, res: Response) => { res.json(expenseCategories()); });
+router.post('/expense-categories/list', (req: Request, res: Response) => {
+  const name = String(req.body?.name || '').trim();
+  if (!name) { res.status(400).json({ error: 'Type the category name' }); return; }
+  res.json(addExpenseCategory(name));
 });
 
 export default router;
