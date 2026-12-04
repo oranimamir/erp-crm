@@ -400,7 +400,9 @@ export default function TechnologyOperationDetailPage() {
     label: `${inv.invoice_number}${inv.kind === 'generated' ? (inv.status === 'draft' ? ' (draft)' : '') : ' (uploaded)'}`,
   }));
   const valueOf = (e: Expense) => e.invoice_document_id ? `doc:${e.invoice_document_id}` : e.billed_invoice_id ? `inv:${e.billed_invoice_id}` : 'none';
-  const allTicked = uninvoiced.length > 0 && uninvoiced.every(e => selected.has(e.id));
+  // The header box ticks / unticks every expense (invoiced or not); half-ticked when only some are
+  const allTicked = op.expenses.length > 0 && op.expenses.every(e => selected.has(e.id));
+  const someTicked = !allTicked && op.expenses.some(e => selected.has(e.id));
   const totalEur = sumEur(op.expenses);
   const selectedEur = sumEur(op.expenses.filter(e => selected.has(e.id)));
   const noRate = op.expenses.filter(e => eurOfExpense(e) == null).length;
@@ -532,9 +534,11 @@ export default function TechnologyOperationDetailPage() {
               <thead>
                 <tr className="border-b border-gray-200 text-left font-semibold uppercase tracking-wide text-gray-500">
                   <th className="px-2 py-2 w-8">
-                    <input type="checkbox" checked={allTicked} disabled={!uninvoiced.length}
-                      onChange={e => setSelected(e.target.checked ? new Set(uninvoiced.map(x => x.id)) : new Set())}
-                      className="rounded border-gray-300 text-primary-600 focus:ring-primary-500" title="Tick all not invoiced" />
+                    <input type="checkbox" checked={allTicked} disabled={!op.expenses.length}
+                      ref={el => { if (el) el.indeterminate = someTicked; }}
+                      onChange={() => setSelected(allTicked || someTicked ? new Set() : new Set(op.expenses.map(x => x.id)))}
+                      className="rounded border-gray-300 text-primary-600 focus:ring-primary-500"
+                      title={allTicked || someTicked ? 'Untick all' : 'Tick all expenses'} />
                   </th>
                   <th className="px-2 py-2">Date</th>
                   <th className="px-2 py-2">Supplier</th>

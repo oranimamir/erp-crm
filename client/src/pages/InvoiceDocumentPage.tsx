@@ -447,7 +447,7 @@ export default function InvoiceDocumentPage() {
       // Not generated yet, or edits not regenerated: the preview is watermarked DRAFT
       const notFinal = !record || record.status === 'draft' || !!record.draft;
       const res = await api.post('/invoice-documents/preview', { data: toPayload(form, includeOrigin, layout), draft: notFinal }, { responseType: 'blob' });
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
       setPreviewUrl(URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' })));
     } catch {
       addToast('Failed to render the preview', 'error');
@@ -548,6 +548,15 @@ export default function InvoiceDocumentPage() {
       setSending(false);
     }
   }
+
+  // The preview beside the form follows the edits (a moment after typing stops)
+  const previewRef = useRef(handlePreview);
+  previewRef.current = handlePreview;
+  useEffect(() => {
+    if (loading) return;
+    const t = setTimeout(() => { void previewRef.current(); }, 1200);
+    return () => clearTimeout(t);
+  }, [loading, form, layout, includeOrigin, record?.status, record?.draft]);
 
   if (loading) {
     return <div className="flex justify-center py-20"><Loader2 className="animate-spin text-primary-600" size={24} /></div>;
@@ -746,8 +755,123 @@ export default function InvoiceDocumentPage() {
         })()}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        <div className="space-y-5">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+        <div className="order-2 xl:order-1">
+          {/* Left: the invoice as it will print, kept in view while scrolling the form */}
+          <div className="xl:sticky xl:top-4 bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-gray-100 flex items-center gap-2">
+              <Eye size={16} className="text-gray-400" />
+              <h2 className="font-semibold text-gray-800 text-sm flex-1">Invoice preview</h2>
+              {previewing && <span className="inline-flex items-center gap-1 text-xs text-gray-400"><Loader2 size={12} className="animate-spin" /> Updating…</span>}
+              <button type="button" onClick={handlePreview} disabled={previewing} title="Refresh the preview"
+                className="p-1.5 rounded text-gray-400 hover:text-primary-600 disabled:opacity-40"><RefreshCw size={14} /></button>
+            </div>
+            {previewUrl ? (
+              <iframe src={previewUrl} title="Invoice preview" className="w-full bg-white" style={{ height: 'calc(100vh - 7rem)', minHeight: 480 }} />
+            ) : (
+              <div className="flex flex-col items-center justify-center text-sm text-gray-400" style={{ height: 'calc(100vh - 7rem)', minHeight: 480 }}>
+                <Loader2 size={20} className="mb-2 animate-spin text-gray-300" />
+                Rendering the invoice…
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="order-1 xl:order-2 space-y-5">
+          <Section icon={<Package size={16} />} title={`Line items (${form.items.length})`}>
+            <div className="space-y-4">
+              {form.items.map((item, index) => (
+                <div key={index} className="rounded-lg border border-gray-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Line {index + 1}</span>
+                    <button type="button" onClick={() => removeItem(index)} disabled={form.items.length === 1}
+                      className="p-1 rounded text-gray-300 hover:text-red-600 disabled:opacity-40 disabled:hover:text-gray-300" title="Remove line">
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+
+                  {isTech ? (
+                    <>
+                      {/* Technology invoice row: Category | what it covers | total (a row at 0 is not printed) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_90px] gap-3">
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-gray-500">Category</label>
+                          <select value={TECH_ROWS.includes(item.reference) ? item.reference : item.reference ? '__typed' : ''}
+                            onChange={e => e.target.value !== '__typed' && setItem(index, { reference: e.target.value })} className={inputCls}>
+                            <option value="">—</option>
+                            {TECH_ROWS.map(c => <option key={c} value={c}>{c}</option>)}
+                            {item.reference && !TECH_ROWS.includes(item.reference) && <option value="__typed">{item.reference}</option>}
+                          </select>
+                        </div>
+                        <Field label="Total amount" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v, quantity: item.quantity || '1' })} />
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-gray-500">Currency</label>
+                          <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
+                            {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        </div>
+                      </div>
+                      <Field label="Description (what is included)" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
+                      <Field label="Note under the description" value={item.note} onChange={v => setItem(index, { note: v })} placeholder="12 expenses, 01/10/2026 – 30/11/2026" />
+                      <p className={`text-right text-sm font-semibold ${lineTotal(item) ? 'text-gray-800' : 'text-gray-400'}`}>
+                        {lineTotal(item) ? `${money(lineTotal(item))} ${item.currency}` : 'No amount — this row is not printed'}
+                      </p>
+                    </>
+                  ) : (<>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Field label="Reference" value={item.reference} onChange={v => setItem(index, { reference: v })} placeholder="CLNCG5H BU25" />
+                    <Field label="Commercial name" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
+                    <Field label="Packaging" value={item.packaging} onChange={v => setItem(index, { packaging: v })} placeholder="25 KG bags" />
+                    <Field label="HS code" value={item.hs_code} onChange={v => setItem(index, { hs_code: v })} placeholder="2918.11" />
+                    <LotFields lots={item.lots} onChange={lots => setItem(index, { lots })} placeholder="01.2602-003"
+                      className="sm:col-span-2" />
+                    <Field label="Packing note" value={item.note} onChange={v => setItem(index, { note: v })}
+                      placeholder="80 drums on 20 pallets" />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <Field label="Quantity" type="number" value={item.quantity} onChange={v => setItem(index, { quantity: v })} />
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-gray-500">Unit</label>
+                      <select value={item.quantity_unit} onChange={e => setItem(index, { quantity_unit: e.target.value })} className={inputCls}>
+                        {(isTech || !item.quantity_unit) && <option value="">—</option>}
+                        {UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+                      </select>
+                    </div>
+                    <Field label="Unit price" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v })} />
+                    <div className="space-y-1">
+                      <label className="block text-xs font-medium text-gray-500">Currency</label>
+                      <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
+                        {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </div>
+                  </div>
+
+                  <AreaField label="Description (optional)" value={item.description} onChange={v => setItem(index, { description: v })} />
+
+                  <p className="text-right text-sm font-semibold text-gray-800">
+                    {money(lineTotal(item))} {item.currency}
+                  </p>
+                  </>)}
+                </div>
+              ))}
+
+              <button type="button" onClick={addItem}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">
+                <Plus size={14} /> Add line
+              </button>
+              {isTech && (
+                <button type="button" onClick={addFeeLine}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm border border-primary-200 text-primary-700 rounded-lg hover:bg-primary-50">
+                  <Plus size={14} /> Add service fee line
+                </button>
+              )}
+
+              <AreaField label="Notes (printed under the table)" value={form.notes} onChange={v => set('notes', v)}
+                rows={3} placeholder="e.g. Goods shipped in 2 x 20' containers" />
+            </div>
+          </Section>
+
           <Section icon={<FileText size={16} />} title="Document">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Field label="Invoice number" value={form.doc_number} onChange={v => set('doc_number', v)} placeholder="CIBE202601" />
@@ -885,119 +1009,6 @@ export default function InvoiceDocumentPage() {
               </p>
             )}
           </Section>}
-        </div>
-
-        <div className="space-y-5">
-          <Section icon={<Package size={16} />} title={`Line items (${form.items.length})`}>
-            <div className="space-y-4">
-              {form.items.map((item, index) => (
-                <div key={index} className="rounded-lg border border-gray-200 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Line {index + 1}</span>
-                    <button type="button" onClick={() => removeItem(index)} disabled={form.items.length === 1}
-                      className="p-1 rounded text-gray-300 hover:text-red-600 disabled:opacity-40 disabled:hover:text-gray-300" title="Remove line">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-
-                  {isTech ? (
-                    <>
-                      {/* Technology invoice row: Category | what it covers | total (a row at 0 is not printed) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_140px_90px] gap-3">
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-gray-500">Category</label>
-                          <select value={TECH_ROWS.includes(item.reference) ? item.reference : item.reference ? '__typed' : ''}
-                            onChange={e => e.target.value !== '__typed' && setItem(index, { reference: e.target.value })} className={inputCls}>
-                            <option value="">—</option>
-                            {TECH_ROWS.map(c => <option key={c} value={c}>{c}</option>)}
-                            {item.reference && !TECH_ROWS.includes(item.reference) && <option value="__typed">{item.reference}</option>}
-                          </select>
-                        </div>
-                        <Field label="Description (what is included)" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
-                        <Field label="Total amount" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v, quantity: item.quantity || '1' })} />
-                        <div className="space-y-1">
-                          <label className="block text-xs font-medium text-gray-500">Currency</label>
-                          <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
-                            {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                          </select>
-                        </div>
-                      </div>
-                      <Field label="Note under the description" value={item.note} onChange={v => setItem(index, { note: v })} placeholder="12 expenses, 01/10/2026 – 30/11/2026" />
-                      <p className={`text-right text-sm font-semibold ${lineTotal(item) ? 'text-gray-800' : 'text-gray-400'}`}>
-                        {lineTotal(item) ? `${money(lineTotal(item))} ${item.currency}` : 'No amount — this row is not printed'}
-                      </p>
-                    </>
-                  ) : (<>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <Field label="Reference" value={item.reference} onChange={v => setItem(index, { reference: v })} placeholder="CLNCG5H BU25" />
-                    <Field label="Commercial name" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
-                    <Field label="Packaging" value={item.packaging} onChange={v => setItem(index, { packaging: v })} placeholder="25 KG bags" />
-                    <Field label="HS code" value={item.hs_code} onChange={v => setItem(index, { hs_code: v })} placeholder="2918.11" />
-                    <LotFields lots={item.lots} onChange={lots => setItem(index, { lots })} placeholder="01.2602-003"
-                      className="sm:col-span-2" />
-                    <Field label="Packing note" value={item.note} onChange={v => setItem(index, { note: v })}
-                      placeholder="80 drums on 20 pallets" />
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <Field label="Quantity" type="number" value={item.quantity} onChange={v => setItem(index, { quantity: v })} />
-                    <div className="space-y-1">
-                      <label className="block text-xs font-medium text-gray-500">Unit</label>
-                      <select value={item.quantity_unit} onChange={e => setItem(index, { quantity_unit: e.target.value })} className={inputCls}>
-                        {(isTech || !item.quantity_unit) && <option value="">—</option>}
-                        {UNITS.map(u => <option key={u} value={u}>{u}</option>)}
-                      </select>
-                    </div>
-                    <Field label="Unit price" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v })} />
-                    <div className="space-y-1">
-                      <label className="block text-xs font-medium text-gray-500">Currency</label>
-                      <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
-                        {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                      </select>
-                    </div>
-                  </div>
-
-                  <AreaField label="Description (optional)" value={item.description} onChange={v => setItem(index, { description: v })} />
-
-                  <p className="text-right text-sm font-semibold text-gray-800">
-                    {money(lineTotal(item))} {item.currency}
-                  </p>
-                  </>)}
-                </div>
-              ))}
-
-              <button type="button" onClick={addItem}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">
-                <Plus size={14} /> Add line
-              </button>
-              {isTech && (
-                <button type="button" onClick={addFeeLine}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm border border-primary-200 text-primary-700 rounded-lg hover:bg-primary-50">
-                  <Plus size={14} /> Add service fee line
-                </button>
-              )}
-
-              <AreaField label="Notes (printed under the table)" value={form.notes} onChange={v => set('notes', v)}
-                rows={3} placeholder="e.g. Goods shipped in 2 x 20' containers" />
-            </div>
-          </Section>
-
-          <Section icon={<Eye size={16} />} title="Preview">
-            {previewUrl ? (
-              <div className="space-y-3">
-                <iframe src={previewUrl} title="Invoice preview" className="w-full rounded-lg border border-gray-200 bg-white" style={{ height: '70vh' }} />
-                <button type="button" onClick={handlePreview} disabled={previewing}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm border border-gray-300 text-gray-600 rounded-lg hover:bg-gray-50">
-                  {previewing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Refresh preview
-                </button>
-              </div>
-            ) : (
-              <div className="text-center py-10 text-sm text-gray-400">
-                <Eye size={24} className="mx-auto mb-2 text-gray-300" />
-                Click <strong className="text-gray-600">Preview</strong> to render the invoice.
-              </div>
-            )}
-          </Section>
         </div>
       </div>
 
