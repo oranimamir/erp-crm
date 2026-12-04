@@ -21,6 +21,7 @@ import {
   type DocumentData,
 } from '../lib/document-pdf.js';
 import { normalizeLayout, SAMPLE_INVOICE_LAYOUT, SAMPLE_INVOICE_TERMS, TECHNOLOGY_INVOICE_LAYOUT } from '../lib/invoiceLayout.js';
+import { INVOICE_CATEGORIES, invoiceCategoryOf } from '../lib/expenseCategories.js';
 import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
 import { refreshEstimatedPaymentDate } from '../lib/paymentTerms.js';
 import { deletePackingListsForInvoice } from './packing-lists.js';
@@ -749,7 +750,9 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
         price = Math.round(eur * 100) / 100;
         note = `${from} ${net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} converted to ${currency}`;
       } else {
-        note = `${from} amount — convert to ${currency}`;
+        // No rate: never its foreign figure as if it were the invoice currency — 0 until typed in
+        price = 0;
+        note = `${from} ${net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — no exchange rate, convert to ${currency}`;
       }
     }
     converted.push({ e, price, note });
@@ -764,25 +767,34 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
   // Default: one line per expense category, its total (?group=expense: one line per expense, as before)
   if (String(req.query.group || 'category') === 'expense') {
     for (const { e, price, note } of converted) {
-      const name = [e.description || 'Expense', e.supplier_name].filter(Boolean).join(' — ');
-      items.push({ ...blankLine, line: items.length + 1, reference: e.reference || '',
+      const name = [e.description || e.supplier_name || 'Expense', e.description ? e.supplier_name : '', e.reference].filter(Boolean).join(' — ');
+      items.push({ ...blankLine, line: items.length + 1, reference: invoiceCategoryOf(e.expense_category),
         commercial_name: e.expense_date ? `${name}, ${ddmmyyyy(e.expense_date)}` : name, unit_price: price, note });
     }
   } else {
+    // The invoice's fixed rows (Employees, Expenses and admin, Consumables, Logistics, Other) — each
+    // the total of its expenses; a row left at 0 is not printed (filled in by hand if wanted)
     const groups = new Map<string, typeof converted>();
     for (const c of converted) {
-      const key = c.e.expense_category || 'Other expenses';
+      const key = invoiceCategoryOf(c.e.expense_category);
       groups.set(key, [...(groups.get(key) || []), c]);
     }
-    for (const [cat, list] of [...groups.entries()].sort((a, b) => (a[0] === 'Other expenses' ? 1 : b[0] === 'Other expenses' ? -1 : a[0].localeCompare(b[0])))) {
+    for (const cat of INVOICE_CATEGORIES) {
+      const list = groups.get(cat) || [];
       const total = Math.round(list.reduce((s2, c) => s2 + c.price, 0) * 100) / 100;
       const when = period(list.map(c => c.e));
       const unconverted = list.filter(c => /convert to/.test(c.note)).length;
+      // What is included: the suppliers (and, under Other, the categories folded into it)
+      const suppliers = [...new Set(list.map(c => String(c.e.supplier_name || '').trim()).filter(Boolean))];
+      const folded = cat === 'Other' ? [...new Set(list.map(c => String(c.e.expense_category || '').trim()).filter(n => n && n.toLowerCase() !== 'other'))] : [];
+      const covers = list.length
+        ? [folded.length ? folded.join(', ') : '', suppliers.join(', ')].filter(Boolean).join(' — ').slice(0, 400) || `${list.length} expense${list.length === 1 ? '' : 's'}`
+        : '';
       items.push({ ...blankLine, line: items.length + 1,
-        commercial_name: cat,
-        description: list.map(c => [c.e.supplier_name, c.e.reference].filter(Boolean).join(' ') || 'Expense').join(', ').slice(0, 400),
+        reference: cat,
+        commercial_name: covers,
         unit_price: total,
-        note: [`${list.length} expense${list.length === 1 ? '' : 's'}${when ? `, ${when}` : ''}`, unconverted ? `${unconverted} not converted to ${currency} — check` : ''].filter(Boolean).join(' · '),
+        note: list.length ? [`${list.length} expense${list.length === 1 ? '' : 's'}${when ? `, ${when}` : ''}`, unconverted ? `${unconverted} not converted to ${currency} — check` : ''].filter(Boolean).join(' · ') : '',
       });
     }
   }

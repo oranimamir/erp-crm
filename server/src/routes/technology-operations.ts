@@ -159,8 +159,14 @@ router.get('/next-number', (req: Request, res: Response) => {
 
 router.get('/:id', async (req: Request, res: Response) => {
   syncProjectExpenses();
-  // Expenses in another currency without a real EUR value get one (rate of their date)
-  try { await repairExpenseFx(Number(req.params.id)); } catch (err: any) { console.warn('[technology] FX repair failed:', err?.message || err); }
+  // Expenses in another currency without a real EUR value get one (rate of their date) — at most
+  // every 10 min per operation and never holding the page more than 2 s (the rest finishes behind)
+  const toId = Number(req.params.id);
+  if ((fxRepairedAt.get(toId) || 0) < Date.now() - 10 * 60 * 1000) {
+    fxRepairedAt.set(toId, Date.now());
+    const repair = repairExpenseFx(toId).catch((err: any) => { console.warn('[technology] FX repair failed:', err?.message || err); return 0; });
+    await Promise.race([repair, new Promise(r => setTimeout(r, 2000))]);
+  }
   const row = detail(req.params.id as string);
   if (!row) { res.status(404).json({ error: 'Technology operation not found' }); return; }
   res.json(row);
@@ -317,6 +323,8 @@ async function eurOf(net: number, currency: string, date: string | null): Promis
  * redone. Project expenses are corrected at their supplier invoice too.
  * Returns how many were fixed.
  */
+const fxRepairedAt = new Map<number, number>();
+
 export async function repairExpenseFx(toId?: number): Promise<number> {
   const rows = db.prepare(`
     SELECT id, to_id, demo_invoice_id, net_amount, vat_amount, currency, expense_date, fx_rate, eur_amount FROM technology_expenses
@@ -331,7 +339,7 @@ export async function repairExpenseFx(toId?: number): Promise<number> {
       // No rate to be had now: a 1:1 value is known to be wrong — cleared (shown "?", out of the totals) until one is
       if (e.eur_amount != null && (Number(e.fx_rate) === 1 || Math.abs(Number(e.eur_amount) - Number(e.net_amount)) < 0.005)) {
         db.prepare('UPDATE technology_expenses SET fx_rate = NULL, eur_amount = NULL WHERE id = ?').run(e.id);
-        if (e.demo_invoice_id) db.prepare('UPDATE demo_invoices SET fx_rate = NULL, eur_amount = NULL, vat_eur_amount = NULL WHERE id = ? AND fx_rate = 1').run(e.demo_invoice_id);
+        if (e.demo_invoice_id) db.prepare('UPDATE demo_invoices SET fx_rate = NULL, eur_amount = NULL, vat_eur_amount = NULL WHERE id = ? AND (fx_rate = 1 OR (amount != 0 AND ABS(eur_amount - amount) < 0.005))').run(e.demo_invoice_id);
         fixed++;
       }
       continue;
@@ -344,7 +352,7 @@ export async function repairExpenseFx(toId?: number): Promise<number> {
     }
     fixed++;
   }
-  if (fixed) { db.saveToDisk(); console.log(`[technology] EUR value redone on ${fixed} expense(s) in another currency`); }
+  if (fixed) { console.log(`[technology] EUR value redone on ${fixed} expense(s) in another currency`); }
   return fixed;
 }
 
@@ -588,7 +596,6 @@ router.post('/:id/expenses/associate', (req: Request, res: Response) => {
   }
   if (doc) setDocExpenseIds(doc.id, l => [...l, ...rows.map(r => r.id)]);
   syncProjectExpenses();
-  db.saveToDisk();
   const label = doc ? doc.invoice_number : inv ? inv.invoice_number : 'not invoiced';
   notifyAdmin({ action: 'updated', entity: 'Technology Operation Expense', label: to.to_number, detail: `${rows.length} expense(s) → ${label}`, ...who(req) });
   res.json({ updated: rows.length, target: label });
@@ -687,6 +694,47 @@ function resolveExpenseFile(name: string): string | null {
   const full = path.join(dir, name);
   return fs.existsSync(full) ? full : null;
 }
+
+/** What a stored file is, from its first bytes (a project copy is always named .pdf). */
+function sniffType(buf: Buffer): { type: string; ext: string } {
+  if (buf.subarray(0, 4).toString('latin1') === '%PDF') return { type: 'application/pdf', ext: '.pdf' };
+  if (buf[0] === 0x89 && buf.subarray(1, 4).toString('latin1') === 'PNG') return { type: 'image/png', ext: '.png' };
+  if (buf[0] === 0xff && buf[1] === 0xd8) return { type: 'image/jpeg', ext: '.jpg' };
+  if (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return { type: 'image/webp', ext: '.webp' };
+  return { type: 'application/pdf', ext: '.pdf' };
+}
+
+// GET /api/technology-operations/:id/expenses/:expenseId/file — the expense's file (preview / download);
+// a project expense whose copy is missing gets it again from its supplier invoice
+router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
+  const e = db.prepare('SELECT id, file_path, file_name, demo_invoice_id FROM technology_expenses WHERE id = ? AND to_id = ?')
+    .get(Number(req.params.expenseId), Number(req.params.id)) as any;
+  if (!e) { res.status(404).json({ error: 'Expense not found' }); return; }
+  let buf: Buffer | null = null;
+  const stored = e.file_path && /^[a-zA-Z0-9._-]+$/.test(e.file_path) ? resolveExpenseFile(e.file_path) : null;
+  if (stored) {
+    try { buf = fs.readFileSync(stored); } catch { buf = null; }
+  }
+  if (!buf && e.demo_invoice_id) {
+    const inv = db.prepare('SELECT embedded_pdf, pdf_filename FROM demo_invoices WHERE id = ?').get(e.demo_invoice_id) as any;
+    if (inv?.embedded_pdf) {
+      buf = Buffer.from(inv.embedded_pdf, 'base64');
+      // Put the copy back so the next look is a plain read
+      try {
+        const dir = path.join(process.env.UPLOADS_PATH || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads'), 'technology-expenses');
+        fs.mkdirSync(dir, { recursive: true });
+        const name = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${sniffType(buf).ext}`;
+        fs.writeFileSync(path.join(dir, name), buf);
+        db.prepare('UPDATE technology_expenses SET file_path = ?, file_name = COALESCE(file_name, ?) WHERE id = ?').run(name, inv.pdf_filename || 'invoice.pdf', e.id);
+      } catch (err: any) { console.warn('[technology] could not restore an expense file:', err?.message || err); }
+    }
+  }
+  if (!buf || !buf.length) { res.status(404).json({ error: 'The file of this expense is missing' }); return; }
+  const { type } = sniffType(buf);
+  res.setHeader('Content-Type', type);
+  res.setHeader('Content-Disposition', `inline; filename="${String(e.file_name || 'expense').replace(/[^\w.\- ]/g, '_')}"`);
+  res.send(buf);
+});
 
 // POST /api/technology-operations/:id/expenses/:expenseId/reread — read the file again with the AI
 router.post('/:id/expenses/:expenseId/reread', async (req: Request, res: Response) => {

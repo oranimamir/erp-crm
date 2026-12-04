@@ -219,6 +219,9 @@ function Section({ icon, title, children, action }: {
 
 // ── Page ──────────────────────────────────────────────────────────────────
 
+/** The rows of a technology invoice (server `INVOICE_CATEGORIES`). */
+const TECH_ROWS = ['Employees', 'Expenses and admin', 'Consumables', 'Logistics', 'Other'];
+
 export default function InvoiceDocumentPage() {
   const { id } = useParams<{ id: string }>();
   const [params] = useSearchParams();
@@ -299,7 +302,7 @@ export default function InvoiceDocumentPage() {
     setForm(prev => ({
       ...prev,
       items: [...prev.items, {
-        ...emptyLine(prev.items.length + 1), commercial_name: 'Service fee', quantity: '1', quantity_unit: '',
+        ...emptyLine(prev.items.length + 1), reference: 'Other', commercial_name: 'Service fee', quantity: '1', quantity_unit: '',
         currency: prev.items.find(i => i.currency)?.currency || 'EUR', lots: [],
       }],
     }));
@@ -897,6 +900,34 @@ export default function InvoiceDocumentPage() {
                     </button>
                   </div>
 
+                  {isTech ? (
+                    <>
+                      {/* Technology invoice row: Category | what it covers | total (a row at 0 is not printed) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_140px_90px] gap-3">
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-gray-500">Category</label>
+                          <select value={TECH_ROWS.includes(item.reference) ? item.reference : item.reference ? '__typed' : ''}
+                            onChange={e => e.target.value !== '__typed' && setItem(index, { reference: e.target.value })} className={inputCls}>
+                            <option value="">—</option>
+                            {TECH_ROWS.map(c => <option key={c} value={c}>{c}</option>)}
+                            {item.reference && !TECH_ROWS.includes(item.reference) && <option value="__typed">{item.reference}</option>}
+                          </select>
+                        </div>
+                        <Field label="Description (what is included)" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
+                        <Field label="Total amount" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v, quantity: item.quantity || '1' })} />
+                        <div className="space-y-1">
+                          <label className="block text-xs font-medium text-gray-500">Currency</label>
+                          <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
+                            {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        </div>
+                      </div>
+                      <Field label="Note under the description" value={item.note} onChange={v => setItem(index, { note: v })} placeholder="12 expenses, 01/10/2026 – 30/11/2026" />
+                      <p className={`text-right text-sm font-semibold ${lineTotal(item) ? 'text-gray-800' : 'text-gray-400'}`}>
+                        {lineTotal(item) ? `${money(lineTotal(item))} ${item.currency}` : 'No amount — this row is not printed'}
+                      </p>
+                    </>
+                  ) : (<>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <Field label="Reference" value={item.reference} onChange={v => setItem(index, { reference: v })} placeholder="CLNCG5H BU25" />
                     <Field label="Commercial name" value={item.commercial_name} onChange={v => setItem(index, { commercial_name: v })} />
@@ -931,6 +962,7 @@ export default function InvoiceDocumentPage() {
                   <p className="text-right text-sm font-semibold text-gray-800">
                     {money(lineTotal(item))} {item.currency}
                   </p>
+                  </>)}
                 </div>
               ))}
 

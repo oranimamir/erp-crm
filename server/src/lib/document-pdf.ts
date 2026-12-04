@@ -461,6 +461,11 @@ function uniformCellSize(doc: any, cols: LayoutColumn[], rows: Array<Record<stri
 
 /** Renders the document and resolves with the finished PDF bytes. */
 export async function buildDocumentPdf(kind: DocumentKind, data: DocumentData): Promise<Buffer> {
+  // A technology invoice (TI…) prints only the category rows that have an amount
+  if (kind === 'invoice' && /^TI/i.test(String(data.doc_number || '')) && Array.isArray(data.items)) {
+    const kept = data.items.filter(i => Math.abs(lineAmount(i)) >= 0.005);
+    if (kept.length) data = { ...data, items: kept.map((i, n) => ({ ...i, line: n + 1 })) };
+  }
   const PDFDocument = (await import('pdfkit')).default;
   const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true });
   const layout = layoutFor(kind, data);

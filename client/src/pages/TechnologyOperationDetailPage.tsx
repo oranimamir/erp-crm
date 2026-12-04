@@ -190,7 +190,18 @@ export default function TechnologyOperationDetailPage() {
         expense_ids: ids, target: { type: type === 'doc' ? 'document' : type === 'inv' ? 'invoice' : 'none', id: Number(raw) || undefined },
       });
       addToast(`${data.updated} expense${data.updated === 1 ? '' : 's'} → ${data.target}`, 'success');
-      await load(true);
+      // Shown at once; the page refreshes behind it
+      const docId = type === 'doc' ? Number(raw) : null, invId = type === 'inv' ? Number(raw) : null;
+      const picked = op?.invoices.find(i => (docId && i.kind === 'generated' && i.id === docId) || (invId && i.kind === 'uploaded' && i.id === invId));
+      const idSet = new Set(ids);
+      setOp(prev => prev ? { ...prev, expenses: prev.expenses.map(e => idSet.has(e.id) ? {
+        ...e, invoice_document_id: docId, billed_invoice_id: invId,
+        invoice_number: docId ? picked?.invoice_number ?? e.invoice_number : null,
+        billed_invoice_number: invId ? picked?.invoice_number ?? null : null,
+        invoice_status: docId ? (picked?.status ?? null) : null,
+      } : e) } : prev);
+      setSelected(prev => { const next = new Set(prev); for (const i of ids) next.delete(i); return next; });
+      void load(true);
     } catch (err: any) {
       addToast(err.response?.data?.error || 'Failed to associate', 'error');
     }
@@ -603,8 +614,8 @@ export default function TechnologyOperationDetailPage() {
                           )}
                         </td>
                         <td className="px-2 py-2 text-right whitespace-nowrap">
-                          {e.file_path && (
-                            <button onClick={() => preview.open({ fileName: e.file_name || 'expense', filePath: e.file_path!, subfolder: 'technology-expenses' })}
+                          {(e.file_path || e.demo_invoice_id) && (
+                            <button onClick={() => preview.open({ fileName: e.file_name || 'expense', filePath: e.file_path || '', subfolder: 'technology-expenses', url: `/technology-operations/${id}/expenses/${e.id}/file` })}
                               className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="View file"><Eye size={14} /></button>
                           )}
                           {(e.file_path || e.demo_invoice_id) && e.invoice_status !== 'final' && (!e.net_amount || e.read_warning) && (

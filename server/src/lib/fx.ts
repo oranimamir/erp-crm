@@ -3,6 +3,8 @@ const latestCache = new Map<string, { rate: number; fetchedAt: number }>();
 const LATEST_TTL_MS = 60 * 60 * 1000; // 1 hour
 // An upload waits on this call, so a hung FX service must not hang the request
 const FETCH_TIMEOUT_MS = 8000;
+const FAIL_RETRY_MS = 10 * 60 * 1000;
+const failedUntil = new Map<string, number>();
 
 async function fetchRate(url: string): Promise<number> {
   const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
@@ -59,6 +61,9 @@ export async function getEurRateOrNull(currency: string, date: string): Promise<
   } else if (cache.has(`${currency}-${date}`)) {
     return cache.get(`${currency}-${date}`)!;
   }
+  // A lookup that just failed is not tried again for a while (each try waits on the services' timeouts)
+  const failKey = `${currency}-${date}`;
+  if ((failedUntil.get(failKey) || 0) > Date.now()) return lastKnownRate(currency) ?? null;
   try {
     const rate = await fetchFromServices(currency, date);
     if (date === 'latest') latestCache.set(currency, { rate, fetchedAt: Date.now() });
@@ -66,6 +71,7 @@ export async function getEurRateOrNull(currency: string, date: string): Promise<
     return rate;
   } catch (err) {
     console.warn(`FX rate fetch failed for ${currency} on ${date}:`, (err as any)?.message || err);
+    failedUntil.set(failKey, Date.now() + FAIL_RETRY_MS);
     return lastKnownRate(currency) ?? null;
   }
 }

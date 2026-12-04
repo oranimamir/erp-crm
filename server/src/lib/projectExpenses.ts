@@ -145,7 +145,6 @@ export function syncProjectExpenses(): void {
       removeFile(m.file_path); // a copy — the supplier invoice keeps (or archived) the original
       changed = true;
     }
-    if (changed) db.saveToDisk();
   } catch (err: any) {
     console.error('[project-expenses] sync failed:', err?.message || err);
   }

@@ -237,15 +237,13 @@ export const TECHNOLOGY_INVOICE_LAYOUT: InvoiceLayout = {
     { label: 'Client :', field: 'client_code' },
     { label: 'Attention :', field: 'attention' },
   ],
+  // Category | what it covers | its total (the line's reference / name / amount)
   columns: [
-    { key: 'line', label: 'Line', width: 34 },
-    { key: 'reference', label: 'Reference', width: 80 },
-    { key: 'commercial_name', label: 'Description', width: 210 },
-    { key: 'quantity', label: 'Quantity', width: 50 },
-    { key: 'unit_price', label: 'Unit price', width: 66 },
-    { key: 'amount', label: 'Amount', width: 66 },
+    { key: 'reference', label: 'Category', width: 120 },
+    { key: 'commercial_name', label: 'Description', width: 290 },
+    { key: 'amount', label: 'Total amount', width: 96 },
   ],
-  // 'line' so a line's note (the original amount of a foreign-currency expense) prints under it
+  // 'line' so a line's note (how many expenses, the period) prints under it
   hs_code: 'line',
   show_lot: false,
   show_line_note: true,
