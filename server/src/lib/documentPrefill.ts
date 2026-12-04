@@ -52,6 +52,27 @@ export function resolveProfile(customerId?: number | null, profileId?: number | 
   }
 }
 
+/**
+ * The customer's client code as kept on its card (Customer → Details): the
+ * chosen entity profile's, else the default profile's, else any profile that
+ * has one — so a profile left without a code still prints the customer's.
+ */
+export function customerClientCode(customerId: number | null | undefined, profile?: { data?: any } | null): string {
+  const own = String(profile?.data?.shared?.client_code || '').trim();
+  if (own) return own;
+  if (!customerId) return '';
+  try {
+    const rows = db.prepare('SELECT data FROM customer_document_profiles WHERE customer_id = ? ORDER BY is_default DESC, id').all(customerId) as any[];
+    for (const r of rows) {
+      let d: any = {};
+      try { d = typeof r.data === 'string' ? JSON.parse(r.data) : (r.data || {}); } catch { continue; }
+      const code = String(d?.shared?.client_code || '').trim();
+      if (code) return code;
+    }
+  } catch { /* no profiles */ }
+  return '';
+}
+
 export function listProfiles(customerId?: number | null): Array<{ id: number; name: string; is_default: boolean }> {
   if (!customerId) return [];
   try {
@@ -242,5 +263,38 @@ export function carryForwardInvoiceText(customerId?: number | null): Partial<Doc
     const value = previous[key];
     if (typeof value === 'string' && value.trim()) (out as any)[key] = value;
   }
+  return out;
+}
+
+/**
+ * A saved draft (OC / invoice) made before "Our ref" defaulted to the operation
+ * number and the client code came from the customer card: fill those two when
+ * still blank, so opening the draft shows them. Generated documents are left
+ * as filed.
+ */
+export function fillDraftIdentity(row: any, data: any): any {
+  if (!row || row.status !== 'draft' || !data || typeof data !== 'object') return data;
+  const out = { ...data };
+  try {
+    const order = row.order_id
+      ? db.prepare('SELECT customer_id, operation_number, type FROM orders WHERE id = ?').get(row.order_id) as any
+      : null;
+    if (!String(out.our_ref || '').trim() && !row.nco_id && !row.to_id) {
+      const op = row.operation_id
+        ? db.prepare('SELECT operation_number FROM operations WHERE id = ?').get(row.operation_id) as any
+        : (row.order_id ? db.prepare('SELECT operation_number FROM operations WHERE order_id = ? ORDER BY id DESC LIMIT 1').get(row.order_id) as any : null);
+      const ref = op?.operation_number || order?.operation_number || '';
+      if (ref) out.our_ref = ref;
+    }
+    if (!String(out.client_code || '').trim() && order?.type !== 'supplier') {
+      let customerId = order?.customer_id ?? null;
+      if (!customerId && row.nco_id) customerId = (db.prepare('SELECT customer_id FROM non_commercial_operations WHERE id = ?').get(row.nco_id) as any)?.customer_id ?? null;
+      const profile = row.profile_id ? db.prepare('SELECT data FROM customer_document_profiles WHERE id = ?').get(row.profile_id) as any : null;
+      let pdata: any = null;
+      try { pdata = profile ? JSON.parse(profile.data) : null; } catch { /* ignore */ }
+      const code = customerClientCode(customerId, pdata ? { data: pdata } : null);
+      if (code) out.client_code = code;
+    }
+  } catch { /* leave the draft as saved */ }
   return out;
 }

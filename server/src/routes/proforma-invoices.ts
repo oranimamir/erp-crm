@@ -18,7 +18,7 @@ import db from '../database.js';
 import { archiveFile, ownerOf, contextOf } from '../lib/archive.js';
 import { notifyAdmin } from '../lib/notify.js';
 import { applyEntityBank, entityFromOperationNumber, entityProfile, isEntityCode, type EntityCode } from '../lib/companyEntity.js';
-import { listProfiles } from '../lib/documentPrefill.js';
+import { listProfiles, customerClientCode } from '../lib/documentPrefill.js';
 import { matchProfile } from '../lib/profileMatch.js';
 import { buildProformaInvoicePdf, computeTotals, formatLongDate, type OrderConfirmationData } from '../lib/document-pdf.js';
 import { todayISO } from '../lib/today.js';
@@ -118,7 +118,7 @@ function baseDraft(op: any, entity: EntityCode, profileId: number | null, curren
     sq_number: '',
     our_ref: op.operation_number,
     po_number: '',
-    client_code: shared.client_code || '',
+    client_code: customerClientCode(op.customer_id, profile),
     client_name: shared.legal_name || op.customer_company || op.customer_name || '',
     billing_address: shared.billing_address || op.customer_address || '',
     client_phone: shared.contact_phone || op.customer_phone || '',

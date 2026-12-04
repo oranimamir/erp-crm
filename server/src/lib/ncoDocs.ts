@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import db from '../database.js';
 import { archiveStored, archiveFile, ownerOf, contextOf } from './archive.js';
 import type { DocLine } from './document-pdf.js';
-import { listProfiles } from './documentPrefill.js';
+import { listProfiles, customerClientCode } from './documentPrefill.js';
 import { matchProfile } from './profileMatch.js';
 import { todayISO } from './today.js';
 
@@ -101,7 +101,7 @@ export function ncoProfile(nco: any, requestedProfileId: number | null) {
 export function ncoPartyFields(nco: any, profile: any) {
   const shared = profile?.data?.shared || {};
   return {
-    client_code: shared.client_code || '',
+    client_code: customerClientCode(nco.customer_id, profile),
     attention: shared.attention || '',
     client_name: shared.legal_name || nco.customer_company || nco.customer_name || '',
     billing_address: shared.billing_address || nco.customer_address || '',

@@ -8,7 +8,7 @@ import db from '../database.js';
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
 import { notifyAdmin } from '../lib/notify.js';
 import { applyEntityBank, entityFromOperationNumber, entityProfile, isEntityCode, type EntityCode } from '../lib/companyEntity.js';
-import { deliveryTerms, listProfiles, prefillLines } from '../lib/documentPrefill.js';
+import { deliveryTerms, listProfiles, prefillLines, customerClientCode, fillDraftIdentity } from '../lib/documentPrefill.js';
 import { matchProfile } from '../lib/profileMatch.js';
 import { duplicateSourceData, fillFromDuplicate } from '../lib/duplicateSource.js';
 import {
@@ -57,7 +57,7 @@ function parseRecord(row: any) {
   // Edits saved as a draft on top of the generated document, if any
   let draft: any = null;
   if (row.draft_data) { try { draft = JSON.parse(row.draft_data); } catch { /* ignore a corrupt draft */ } }
-  return { ...row, data, draft };
+  return { ...row, data: fillDraftIdentity(row, data), draft };
 }
 
 /**
@@ -198,9 +198,10 @@ router.get('/prepare', (req: Request, res: Response) => {
     oc_number: operation?.operation_number || order.order_number || '',
     oc_date: today,
     sq_number: '',
-    our_ref: items[0]?.description || order.description || '',
+    // Our ref = the operation number (the order's own number when it has no operation yet)
+    our_ref: operation?.operation_number || order.operation_number || order.order_number || '',
     po_number: order.order_number || '',
-    client_code: shared.client_code || '',
+    client_code: isSupplier ? (shared.client_code || '') : customerClientCode(order.customer_id, profile),
     client_name: shared.legal_name || (isSupplier ? order.supplier_name : (order.customer_company || order.customer_name)) || '',
     billing_address: shared.billing_address || (isSupplier ? order.supplier_address : order.customer_address) || '',
     client_phone: shared.contact_phone || (isSupplier ? order.supplier_phone : order.customer_phone) || '',
