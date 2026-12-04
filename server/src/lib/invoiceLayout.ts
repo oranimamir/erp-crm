@@ -361,3 +361,25 @@ export function normalizeLayout(raw: unknown): InvoiceLayout {
     columns_version: 2,
   };
 }
+
+/**
+ * A technology invoice's layout saved before the Category | Description | Total amount
+ * table (Line, Reference, Description, Quantity, Unit price, Amount) gets the new columns.
+ */
+export function upgradeTechnologyLayout<T extends { columns?: Array<{ key: string }> } | null | undefined>(layout: T): T {
+  const keys = Array.isArray(layout?.columns) ? layout!.columns!.map(c => c.key).join(',') : '';
+  if (keys !== 'line,reference,commercial_name,quantity,unit_price,amount') return layout;
+  return { ...(layout as any), columns: TECHNOLOGY_INVOICE_LAYOUT.columns.map(c => ({ ...c })) };
+}
+
+/** A technology invoice (TI…) line is one amount: a line with no quantity counts once. */
+export function techInvoiceData<T extends { doc_number?: any; items?: any[]; layout?: any }>(data: T): T {
+  if (!data || !/^TI/i.test(String(data.doc_number || ''))) return data;
+  return {
+    ...data,
+    layout: upgradeTechnologyLayout(data.layout),
+    items: Array.isArray(data.items)
+      ? data.items.map(i => (Number(i?.quantity) > 0 ? i : { ...i, quantity: 1 }))
+      : data.items,
+  };
+}

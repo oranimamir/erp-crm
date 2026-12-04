@@ -20,7 +20,7 @@ import {
   formatLongDate,
   type DocumentData,
 } from '../lib/document-pdf.js';
-import { normalizeLayout, SAMPLE_INVOICE_LAYOUT, SAMPLE_INVOICE_TERMS, TECHNOLOGY_INVOICE_LAYOUT } from '../lib/invoiceLayout.js';
+import { normalizeLayout, SAMPLE_INVOICE_LAYOUT, SAMPLE_INVOICE_TERMS, TECHNOLOGY_INVOICE_LAYOUT, techInvoiceData, upgradeTechnologyLayout } from '../lib/invoiceLayout.js';
 import { INVOICE_CATEGORIES, invoiceCategoryOf } from '../lib/expenseCategories.js';
 import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
 import { refreshEstimatedPaymentDate } from '../lib/paymentTerms.js';
@@ -142,7 +142,7 @@ function parseRecord(row: any) {
   // Edits saved as a draft on top of the generated document, if any
   let draft: any = null;
   if (row.draft_data) { try { draft = JSON.parse(row.draft_data); } catch { /* ignore a corrupt draft */ } }
-  return { ...row, data: fillDraftIdentity(row, data), draft };
+  return { ...row, data: techInvoiceData(fillDraftIdentity(row, data)), draft: draft ? techInvoiceData(draft) : draft };
 }
 
 /**
@@ -723,7 +723,7 @@ async function prepareFromTechnologyAsync(req: Request, res: Response) {
   const profile = match.profile;
   const invDefaults = profile?.data.invoice || {};
   const savedLayout = (profile?.data as any)?.technology_invoice_layout;
-  const layout = normalizeLayout(savedLayout && typeof savedLayout === 'object' ? savedLayout : TECHNOLOGY_INVOICE_LAYOUT);
+  const layout = normalizeLayout(savedLayout && typeof savedLayout === 'object' ? upgradeTechnologyLayout(savedLayout) : TECHNOLOGY_INVOICE_LAYOUT);
   const layoutSource = savedLayout ? `technology invoice format saved on ${profile!.name}` : 'the TripleW technology invoice';
   const profileBank = Object.fromEntries(
     (['bank_name', 'iban', 'bic', 'bank_address'] as const)

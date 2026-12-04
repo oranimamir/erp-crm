@@ -23,6 +23,7 @@ import {
   ORIGINAL_COLUMNS,
   normalizeLayout,
   totalRowsWithCharges,
+  techInvoiceData,
   type InvoiceLayout,
   type LayoutColumn,
 } from './invoiceLayout.js';
@@ -295,6 +296,7 @@ export function docCurrency(items: DocLine[]): string {
 }
 
 export function computeTotals(data: DocumentData) {
+  data = techInvoiceData(data);
   const items = Array.isArray(data.items) ? data.items : [];
   const subtotal = items.reduce((sum, item) => sum + lineAmount(item), 0);
   const freight = num(data.freight);
@@ -461,7 +463,8 @@ function uniformCellSize(doc: any, cols: LayoutColumn[], rows: Array<Record<stri
 
 /** Renders the document and resolves with the finished PDF bytes. */
 export async function buildDocumentPdf(kind: DocumentKind, data: DocumentData): Promise<Buffer> {
-  // A technology invoice (TI…) prints only the category rows that have an amount
+  // A technology invoice (TI…): each line counts once; only the rows with an amount are printed
+  if (kind === 'invoice') data = techInvoiceData(data);
   if (kind === 'invoice' && /^TI/i.test(String(data.doc_number || '')) && Array.isArray(data.items)) {
     const kept = data.items.filter(i => Math.abs(lineAmount(i)) >= 0.005);
     if (kept.length) data = { ...data, items: kept.map((i, n) => ({ ...i, line: n + 1 })) };

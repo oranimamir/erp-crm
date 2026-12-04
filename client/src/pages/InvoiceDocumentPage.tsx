@@ -549,6 +549,12 @@ export default function InvoiceDocumentPage() {
     }
   }
 
+  // A technology invoice line is one amount: a line without a quantity counts once
+  useEffect(() => {
+    if (!isTech || !form.items.some(i => !(Number(i.quantity) > 0))) return;
+    setForm(prev => ({ ...prev, items: prev.items.map(i => Number(i.quantity) > 0 ? i : { ...i, quantity: '1' }) }));
+  }, [isTech, form.items]);
+
   // The preview beside the form follows the edits (a moment after typing stops)
   const previewRef = useRef(handlePreview);
   previewRef.current = handlePreview;
@@ -803,7 +809,7 @@ export default function InvoiceDocumentPage() {
                             {item.reference && !TECH_ROWS.includes(item.reference) && <option value="__typed">{item.reference}</option>}
                           </select>
                         </div>
-                        <Field label="Total amount" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v, quantity: item.quantity || '1' })} />
+                        <Field label="Total amount" type="number" value={item.unit_price} onChange={v => setItem(index, { unit_price: v, quantity: Number(item.quantity) > 0 ? item.quantity : '1' })} />
                         <div className="space-y-1">
                           <label className="block text-xs font-medium text-gray-500">Currency</label>
                           <select value={item.currency} onChange={e => setItem(index, { currency: e.target.value })} className={inputCls}>
