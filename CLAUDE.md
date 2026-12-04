@@ -176,6 +176,7 @@ React + TS + Vite client / Node + Express + TS server. sql.js (SQLite in-memory 
 - Drafted from the order's latest OC (`OC_CARRIED_FIELDS` + lines), order/profile fill its blanks; "Compare with OC" beside "Compare with order"
 - Line table uses one font size for every cell; lots are a list per line (`lots`, any number, "Add lot" in `components/LotFields.tsx`; `lot` mirrors the first; older lines' `lot`–`lot4` read via `lotsOf`), stacked; the Lot column widens to fit the longest lot on one line (`widenToFit`, borrowing from the text columns); client block prints contact person, phone and email
 - Document forms (invoice/OC/PO): Tab on an empty field accepts its grey placeholder (`client/src/lib/placeholderTab.ts`)
+- Invoice page section **From (TripleW)**: the sender's phone, email, contact, VAT as printed on this invoice (`company_tel` / `company_email` / `company_contact` / `company_vat` in its data, copied from TripleW Details when the invoice was drafted) — editable per invoice; "Use the current TripleW Details" refills the whole sender block (`reloadSender`); TripleW Details stays the source for new documents
 - Invoice page (`InvoiceDocumentPage`) is split: left = **Invoice preview** (sticky, full height, re-rendered 1.2 s after any edit — `previewRef` effect; refresh icon), right = Line items first, then Document / Client / Delivery…; on a phone the form comes first. TI lines: Category / Total amount / Currency, Description and Note on their own rows
 
 ## Customer Invoices page

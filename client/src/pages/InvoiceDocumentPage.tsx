@@ -13,7 +13,7 @@ import { withDefaults, type InvoiceLayout } from '../lib/invoiceLayout';
 import {
   ArrowLeft, Plus, Trash2, Loader2, Eye, X, FileDown, Mail,
   CheckCircle, FileText, RefreshCw, User, Package, Truck, Factory,
-  LayoutTemplate, ChevronDown, ChevronRight, Save,
+  LayoutTemplate, ChevronDown, ChevronRight, Save, Building2,
 } from 'lucide-react';
 import { todayISO } from '../lib/dates';
 
@@ -549,6 +549,21 @@ export default function InvoiceDocumentPage() {
     }
   }
 
+  /** Refills the sender block (address, phone, email…) from TripleW Details as they are now. */
+  async function reloadSender() {
+    try {
+      const { data } = await api.get('/company-entities');
+      const code = String(form.entity_code || entity || '');
+      const row = (data || []).find((e: any) => e.code === code) || (data || [])[0];
+      if (!row) return;
+      setForm(prev => ({ ...prev,
+        company_name: row.company_name || '', company_address1: row.address1 || '', company_address2: row.address2 || '',
+        company_address3: row.address3 || '', company_tel: row.tel || '', company_email: row.email || '',
+        company_vat: row.vat || '', company_kvk: row.kvk || '', company_contact: row.contact_person || '' } as any));
+      addToast('Sender details taken from TripleW Details', 'success');
+    } catch { addToast('Could not load TripleW Details', 'error'); }
+  }
+
   // A technology invoice line is one amount: a line without a quantity counts once
   useEffect(() => {
     if (!isTech || !form.items.some(i => !(Number(i.quantity) > 0))) return;
@@ -875,6 +890,19 @@ export default function InvoiceDocumentPage() {
 
               <AreaField label="Notes (printed under the table)" value={form.notes} onChange={v => set('notes', v)}
                 rows={3} placeholder="e.g. Goods shipped in 2 x 20' containers" />
+            </div>
+          </Section>
+
+          <Section icon={<Building2 size={16} />} title="From (TripleW)">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Phone" value={String((form as any).company_tel ?? '')} onChange={v => set('company_tel', v)} />
+              <Field label="Email" type="email" value={String((form as any).company_email ?? '')} onChange={v => set('company_email', v)} />
+              <Field label="Contact person" value={String((form as any).company_contact ?? '')} onChange={v => set('company_contact', v)} />
+              <Field label="VAT" value={String((form as any).company_vat ?? '')} onChange={v => set('company_vat', v)} />
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+              <span>Printed at the top of this invoice. To change them for every new document, edit <Link to="/triplew" className="text-primary-600 hover:underline">TripleW Details</Link>.</span>
+              <button type="button" onClick={reloadSender} className="text-primary-600 hover:underline">Use the current TripleW Details</button>
             </div>
           </Section>
 
