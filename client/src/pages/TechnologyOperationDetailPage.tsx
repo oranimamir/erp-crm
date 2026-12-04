@@ -12,6 +12,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog';
 import FilePreviewModal from '../components/ui/FilePreviewModal';
 import TechnologyOperationFormModal, { type TechnologyOperation } from '../components/TechnologyOperationFormModal';
 import { TO_STATUSES, toStatusOf } from '../lib/toStatus';
+import ExpenseCategoryMonthTable from '../components/ExpenseCategoryMonthTable';
 
 /**
  * One technology operation: its expenses (supplier invoices / receipts uploaded
@@ -674,6 +675,16 @@ export default function TechnologyOperationDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Net EUR per category and month — the figures for the invoice */}
+      {op.expenses.length > 0 && (
+        <ExpenseCategoryMonthTable expenses={op.expenses} categories={categories} selected={selected}
+          onToggle={(ids, on) => setSelected(prev => {
+            const next = new Set(prev);
+            for (const i of ids) { if (on) next.add(i); else next.delete(i); }
+            return next;
+          })} />
+      )}
 
       {/* Invoices */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
