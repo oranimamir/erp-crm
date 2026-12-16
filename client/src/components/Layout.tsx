@@ -1,11 +1,11 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import {
   LayoutDashboard, Users, Truck, FileText, ShoppingCart,
   LogOut, Menu, Shield, Warehouse, Briefcase, BarChart3,
-  Settings, Sun, Moon, BellRing, Receipt, Wallet, Building2, PackageOpen, Cpu, Archive, ShoppingBag,
+  Settings, Sun, Moon, BellRing, Receipt, Wallet, Building2, PackageOpen, Cpu, Archive, ShoppingBag, Loader2,
 } from 'lucide-react';
 import api from '../lib/api';
 
@@ -229,7 +229,10 @@ export default function Layout() {
           </div>
         </header>
         <main className="flex-1 p-4 lg:p-6 overflow-auto">
-          <Outlet />
+          {/* Each page is its own file, fetched the first time it is opened */}
+          <Suspense fallback={<div className="flex justify-center py-16 text-gray-300"><Loader2 size={24} className="animate-spin" /></div>}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

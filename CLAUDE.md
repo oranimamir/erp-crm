@@ -40,6 +40,13 @@ React + TS + Vite client / Node + Express + TS server. sql.js (SQLite in-memory 
 - User-entered text in email HTML goes through an escape helper
 - Update endpoints: a field left out keeps its stored value, a field sent blank clears it
 
+## Speed & hardening
+- Client pages are code-split: every page but Login / Accept invite / Dashboard is `lazyPage(() => import(...))` in `App.tsx` (`client/src/lib/lazyPage.ts`), `Suspense` around `Outlet` in `Layout.tsx`; first download ~0.38 MB (was 2.5 MB). A page file missing after a deploy (old tab) reloads the page once (at most once a minute, `sessionStorage app.chunkReloadAt`). New pages: add them the same way
+- Server: `compression()` on every response (JSON, JS, CSS); `/assets/*` (hashed names) cached 1 year `immutable`, a missing asset → 404 (never index.html); index.html `no-cache`
+- JSON body limits: `/api/auth` 20 kb, `/api/demo-expenses` 50 MB (the supplier invoice import posts every PDF as base64), everything else 5 MB (413 above); files go through multer
+- `GET /api/ping` (public, no data): `{ok: true}` when the database answers, else 503 — for the uptime monitor
+- Dependency audit: `overrides` pin `uuid` ^11.1.1 and `unzipper` ^0.12.5 (both via exceljs / node-cron; server + client); what `npm audit` still lists is glob / minimatch inside archiver / exceljs build tooling — only fixed patterns from code reach them
+
 ## Archive (deleted files)
 - A file a user deletes or replaces is never unlinked: `lib/archive.ts` `archiveStored(subfolder, storedName, meta, by?)` / `archiveFile(abs, …)` / `archiveBuffer(buf, …)` (supplier invoices' embedded PDFs) move it to `uploads/archive` and add an `archived_files` row (`section`, `context` e.g. "SOBE20260125 — Bill of Lading", `file_name`, `stored_name`, `size`, `reason` deleted | replaced, `deleted_by_*`, `deleted_at`); `archivedBy(req)`, else the request user from `requestUser` (AsyncLocalStorage set in `authenticateToken`); `ownerOf(operationId, ncoId)` / `contextOf(...)` build the labels. Never throws (falls back to removing the file)
 - Covered: operation / NCO documents (delete, replaced file, Word text edit), operation / order / invoice / supplier deletes, generated OC / PO / invoice / PL / declaration / COA PDFs, wire transfers, payments, library + batch documents, supplier documents, TripleW bank documents, employee expenses, supplier invoices (single, batch, month replace). NOT archived: refused uploads, a ZIP after unpacking, regenerated PDFs (the old generated version), DB / template files

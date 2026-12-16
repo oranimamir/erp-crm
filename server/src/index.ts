@@ -3,6 +3,7 @@ import './lib/asyncErrors.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import compression from 'compression';
 import { rateLimit } from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -117,11 +118,19 @@ app.use(cors({
   maxAge: 86400, // Cache preflight for 24h
 }));
 
+// ── Compression ──────────────────────────────────────────────────────────────
+// JSON and the app's script / style files shrink 3–5x; PDFs, images and ZIPs
+// are left as they are (already compressed)
+app.use(compression());
+
 // ── Body parsing ─────────────────────────────────────────────────────────────
 // The public auth endpoints only ever take a few short fields — cap them so an
-// anonymous caller can't make the server parse a 50MB body
+// anonymous caller can't make the server parse a 50MB body. Only the supplier
+// invoice import sends large JSON (every invoice's PDF, base64); everything
+// else is form data, so 5 MB is plenty (file uploads go through multer).
 app.use('/api/auth', express.json({ limit: '20kb' }));
-app.use(express.json({ limit: '50mb' }));
+app.use('/api/demo-expenses', express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '5mb' }));
 
 // ── Rate limiters ─────────────────────────────────────────────────────────────
 
@@ -245,6 +254,18 @@ cron.schedule('*/15 * * * *', () => {
 });
 
 // ── Public routes (with rate limiting) ───────────────────────────────────────
+// Public status check for the uptime monitor: answers 200 only when the
+// database answers too; tells nothing about the data
+app.get('/api/ping', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  } catch {
+    res.status(503).json({ ok: false });
+  }
+});
+
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/verify-otp', otpLimiter);
 app.use('/api/auth/accept-invite', authLimiter);
@@ -300,7 +321,13 @@ app.use('/api/archive', authenticateToken, archiveRoutes);
 
 // ── Serve built client in production ─────────────────────────────────────────
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');
-app.use(express.static(clientDist));
+// Built files carry a content hash in their name, so they never change: the
+// browser keeps them for a year. index.html is always checked, so a new
+// version is picked up on the next load.
+app.use('/assets', express.static(path.join(clientDist, 'assets'), { immutable: true, maxAge: '365d', fallthrough: false }));
+app.use(express.static(clientDist, {
+  setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache'); },
+}));
 
 // An unmatched /api path must not fall through to the SPA fallback below —
 // callers would get index.html with a 200 and a confusing JSON parse error.
@@ -323,6 +350,11 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
     res.status(400).json({ error: 'Malformed request body' });
     return;
   }
+  // A missing /assets file (an old version's file name after a deploy) — a plain 404
+  if (err.status === 404 || err.statusCode === 404) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
   if (err.type === 'entity.too.large') {
     res.status(413).json({ error: 'Request body too large' });
     return;
@@ -343,6 +375,7 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
 
 // ── SPA fallback ──────────────────────────────────────────────────────────────
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(clientDist, 'index.html'));
 });
 
