@@ -18,6 +18,7 @@ import { deleteInvoiceDocument } from './invoice-documents.js';
 import { todayISO } from '../lib/today.js';
 import { syncProjectExpenses, relabelProject } from '../lib/projectExpenses.js';
 import { pdfOfRow } from '../lib/demoPdf.js';
+import JSZip from 'jszip';
 
 /**
  * Technology operations (TO): technology services TripleW provides and is
@@ -707,10 +708,8 @@ function sniffType(buf: Buffer): { type: string; ext: string } {
 
 // GET /api/technology-operations/:id/expenses/:expenseId/file — the expense's file (preview / download);
 // a project expense whose copy is missing gets it again from its supplier invoice
-router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
-  const e = db.prepare('SELECT id, file_path, file_name, demo_invoice_id FROM technology_expenses WHERE id = ? AND to_id = ?')
-    .get(Number(req.params.expenseId), Number(req.params.id)) as any;
-  if (!e) { res.status(404).json({ error: 'Expense not found' }); return; }
+/** The file of an expense (a project expense whose copy is missing is rebuilt from its supplier invoice). */
+function expenseFileBuffer(e: { id: number; file_path: string | null; demo_invoice_id: number | null }): Buffer | null {
   let buf: Buffer | null = null;
   const stored = e.file_path && /^[a-zA-Z0-9._-]+$/.test(e.file_path) ? resolveExpenseFile(e.file_path) : null;
   if (stored) {
@@ -731,11 +730,61 @@ router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
       } catch (err: any) { console.warn('[technology] could not restore an expense file:', err?.message || err); }
     }
   }
-  if (!buf || !buf.length) { res.status(404).json({ error: 'The file of this expense is missing' }); return; }
+  return buf && buf.length ? buf : null;
+}
+
+/** "2026-11-03 - Supplier - REF.pdf" — the name a downloaded expense file gets. */
+function expenseDownloadName(e: any, buf: Buffer): string {
+  const ext = path.extname(String(e.file_name || '')).toLowerCase() || sniffType(buf).ext || '.pdf';
+  const parts = [e.expense_date, e.supplier_name, e.reference].filter(Boolean).map(String);
+  const base = parts.length ? parts.join(' - ') : path.basename(String(e.file_name || `expense-${e.id}`), path.extname(String(e.file_name || '')));
+  return (base.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 150) || `expense-${e.id}`) + ext;
+}
+
+router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
+  const e = db.prepare('SELECT id, file_path, file_name, demo_invoice_id, expense_date, supplier_name, reference FROM technology_expenses WHERE id = ? AND to_id = ?')
+    .get(Number(req.params.expenseId), Number(req.params.id)) as any;
+  if (!e) { res.status(404).json({ error: 'Expense not found' }); return; }
+  const buf = expenseFileBuffer(e);
+  if (!buf) { res.status(404).json({ error: 'The file of this expense is missing' }); return; }
   const { type } = sniffType(buf);
+  const download = req.query.download === '1';
+  const name = download ? expenseDownloadName(e, buf) : String(e.file_name || 'expense');
   res.setHeader('Content-Type', type);
-  res.setHeader('Content-Disposition', `inline; filename="${String(e.file_name || 'expense').replace(/[^\w.\- ]/g, '_')}"`);
+  res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${name.replace(/[^\w.\- ]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.send(buf);
+});
+
+// POST /api/technology-operations/:id/expenses/download {ids} — the ticked expenses' files in one ZIP
+router.post('/:id/expenses/download', async (req: Request, res: Response) => {
+  const toId = Number(req.params.id);
+  const op = db.prepare('SELECT id, to_number, title FROM technology_operations WHERE id = ?').get(toId) as any;
+  if (!op) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 2000);
+  if (!ids.length) { res.status(400).json({ error: 'No expenses chosen' }); return; }
+  const rows = db.prepare(`SELECT id, file_path, file_name, demo_invoice_id, expense_date, supplier_name, reference FROM technology_expenses
+    WHERE to_id = ? AND id IN (${ids.map(() => '?').join(',')}) ORDER BY expense_date, id`).all(toId, ...ids) as any[];
+  const zip = new JSZip();
+  const used = new Set<string>();
+  const missing: string[] = [];
+  for (const e of rows) {
+    const buf = expenseFileBuffer(e);
+    if (!buf) { missing.push([e.expense_date, e.supplier_name, e.reference].filter(Boolean).join(' - ') || `expense ${e.id}`); continue; }
+    let name = expenseDownloadName(e, buf);
+    const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n})${ext}`;
+    used.add(name.toLowerCase());
+    zip.file(name, buf);
+  }
+  if (!used.size) { res.status(404).json({ error: 'None of the chosen expenses has a file' }); return; }
+  if (missing.length) zip.file('MISSING FILES.txt', `These expenses have no file:\r\n${missing.join('\r\n')}\r\n`);
+  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const zipName = `${op.to_number || 'TO'} expenses.zip`;
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${zipName.replace(/[^\w.\- ]/g, '_')}"`);
+  res.setHeader('X-Files', String(used.size));
+  res.setHeader('X-Missing', String(missing.length));
+  res.send(out);
 });
 
 // POST /api/technology-operations/:id/expenses/:expenseId/reread — read the file again with the AI

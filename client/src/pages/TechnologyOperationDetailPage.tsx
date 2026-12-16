@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt, RefreshCw,
+  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt, RefreshCw, Download,
 } from 'lucide-react';
 import api from '../lib/api';
 import { formatDate, todayISO } from '../lib/dates';
@@ -122,6 +122,7 @@ export default function TechnologyOperationDetailPage() {
 
   // Ticked expenses go on the next invoice
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [downloading, setDownloading] = useState(false);
 
   const [pdf, setPdf] = useState<{ name: string; url: string | null; invoiceId: number } | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
@@ -401,6 +402,42 @@ export default function TechnologyOperationDetailPage() {
   }));
   const valueOf = (e: Expense) => e.invoice_document_id ? `doc:${e.invoice_document_id}` : e.billed_invoice_id ? `inv:${e.billed_invoice_id}` : 'none';
   // The header box ticks / unticks every expense (invoiced or not); half-ticked when only some are
+  const saveBlob = (blob: Blob, name: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+  const nameFrom = (disposition: string | undefined, fallback: string) => {
+    const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition || '');
+    if (star) { try { return decodeURIComponent(star[1]); } catch { /* plain name below */ } }
+    return /filename="([^"]+)"/i.exec(disposition || '')?.[1] || fallback;
+  };
+  const errorOf = async (err: any, fallback: string) => {
+    const d = err?.response?.data;
+    if (d instanceof Blob) { try { return JSON.parse(await d.text()).error || fallback; } catch { return fallback; } }
+    return d?.error || fallback;
+  };
+  const downloadExpense = async (e: Expense) => {
+    try {
+      const res = await api.get(`/technology-operations/${id}/expenses/${e.id}/file?download=1`, { responseType: 'blob' });
+      saveBlob(res.data, nameFrom(res.headers['content-disposition'], e.file_name || 'expense.pdf'));
+    } catch (err: any) { addToast(await errorOf(err, 'Could not download the file'), 'error'); }
+  };
+  const withFile = (e: Expense) => !!(e.file_path || e.demo_invoice_id);
+  const tickedWithFile = op.expenses.filter(e => selected.has(e.id) && withFile(e));
+  const downloadTicked = async () => {
+    if (!tickedWithFile.length) return;
+    if (tickedWithFile.length === 1) { await downloadExpense(tickedWithFile[0]); return; }
+    setDownloading(true);
+    try {
+      const res = await api.post(`/technology-operations/${id}/expenses/download`, { ids: tickedWithFile.map(e => e.id) }, { responseType: 'blob' });
+      saveBlob(res.data, nameFrom(res.headers['content-disposition'], `${op.to_number || 'TO'} expenses.zip`));
+      const missing = Number(res.headers['x-missing'] || 0);
+      addToast(`${res.headers['x-files'] || tickedWithFile.length} file(s) downloaded${missing ? ` — ${missing} missing (listed in the ZIP)` : ''}`, missing ? 'info' : 'success');
+    } catch (err: any) { addToast(await errorOf(err, 'Could not download the files'), 'error'); }
+    finally { setDownloading(false); }
+  };
   const allTicked = op.expenses.length > 0 && op.expenses.every(e => selected.has(e.id));
   const someTicked = !allTicked && op.expenses.some(e => selected.has(e.id));
   const totalEur = sumEur(op.expenses);
@@ -622,6 +659,10 @@ export default function TechnologyOperationDetailPage() {
                             <button onClick={() => preview.open({ fileName: e.file_name || 'expense', filePath: e.file_path || '', subfolder: 'technology-expenses', url: `/technology-operations/${id}/expenses/${e.id}/file` })}
                               className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="View file"><Eye size={14} /></button>
                           )}
+                          {withFile(e) && (
+                            <button onClick={() => downloadExpense(e)}
+                              className="p-1.5 rounded text-gray-400 hover:text-primary-600" title="Download file"><Download size={14} /></button>
+                          )}
                           {(e.file_path || e.demo_invoice_id) && e.invoice_status !== 'final' && (!e.net_amount || e.read_warning) && (
                             <button onClick={() => reread(e)} disabled={rereading.has(e.id)} className="p-1.5 rounded text-amber-500 hover:text-primary-600 disabled:opacity-40"
                               title="Read the file again with the AI">
@@ -664,6 +705,11 @@ export default function TechnologyOperationDetailPage() {
               ? <><strong>{selected.size}</strong> expense{selected.size === 1 ? '' : 's'} ticked · €{money(selectedEur)} at cost</>
               : uninvoiced.length ? 'Tick the expenses to invoice.' : 'Every expense is invoiced.'}
           </p>
+          <Button variant="secondary" size="sm" disabled={!tickedWithFile.length || downloading} onClick={downloadTicked}
+            title={tickedWithFile.length > 1 ? 'Download the ticked expenses\' files in one ZIP' : 'Download the ticked expense\'s file'}>
+            {downloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+            Download files{tickedWithFile.length ? ` (${tickedWithFile.length})` : ''}
+          </Button>
           {op.invoices.length > 0 && (
             <div className="flex items-center gap-2">
               <label className="text-xs text-gray-500">Put ticked on</label>
