@@ -126,6 +126,7 @@ export default function TechnologyOperationDetailPage() {
   const [downloading, setDownloading] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
 
   const [pdf, setPdf] = useState<{ name: string; url: string | null; invoiceId: number } | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
@@ -458,6 +459,20 @@ export default function TechnologyOperationDetailPage() {
       await exportExpensesExcel([op.to_number, op.title].filter(Boolean).join(' — '), `${op.to_number || 'TO'} expenses ${todayISO()}`, op.expenses);
     } catch (err: any) { addToast(err?.message || 'Could not build the Excel file', 'error'); }
     finally { setExporting(false); }
+  };
+  // Per invoice: its reconciliation Excel, or a ZIP with the invoice PDF + Excel + expense files by category
+  const downloadInvoicePack = async (inv: TechInvoice, what: 'reco' | 'zip') => {
+    const key = `${inv.kind}-${inv.id}-${what}`;
+    setInvoiceBusy(key);
+    try {
+      const res = await api.get(`/technology-operations/${id}/invoices/${inv.kind === 'uploaded' ? 'inv' : 'doc'}/${inv.id}/${what}`, { responseType: 'blob' });
+      saveBlob(res.data, nameFrom(res.headers['content-disposition'], what === 'reco' ? `Reco_${inv.invoice_number}.xlsx` : `${inv.invoice_number}.zip`));
+      if (what === 'zip') {
+        const missing = Number(res.headers['x-missing'] || 0);
+        if (missing) addToast(`${missing} expense(s) on ${inv.invoice_number} have no file — listed in the ZIP`, 'info');
+      }
+    } catch (err: any) { addToast(await errorOf(err, 'Could not download'), 'error'); }
+    finally { setInvoiceBusy(null); }
   };
   const allTicked = op.expenses.length > 0 && op.expenses.every(e => selected.has(e.id));
   const someTicked = !allTicked && op.expenses.some(e => selected.has(e.id));
@@ -831,6 +846,14 @@ export default function TechnologyOperationDetailPage() {
                     )}
                   </td>
                   <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    <button onClick={() => downloadInvoicePack(inv, 'reco')} disabled={invoiceBusy !== null}
+                      className="p-1.5 rounded text-gray-400 hover:text-emerald-600 disabled:opacity-40" title="Reconciliation Excel of this invoice's expenses">
+                      {invoiceBusy === `${inv.kind}-${inv.id}-reco` ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />}
+                    </button>
+                    <button onClick={() => downloadInvoicePack(inv, 'zip')} disabled={invoiceBusy !== null}
+                      className="p-1.5 rounded text-gray-400 hover:text-primary-600 disabled:opacity-40" title="ZIP: the invoice, its reconciliation Excel and the expense files in a folder per category">
+                      {invoiceBusy === `${inv.kind}-${inv.id}-zip` ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />}
+                    </button>
                     {inv.kind === 'uploaded' ? (<>
                       {inv.file_path && (
                         <button onClick={() => preview.open({ fileName: inv.file_name || `${inv.invoice_number}.pdf`, filePath: inv.file_path!, subfolder: 'invoices' })}

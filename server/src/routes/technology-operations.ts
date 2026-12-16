@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import db from '../database.js';
-import { isEntityCode } from '../lib/companyEntity.js';
+import { isEntityCode, applyEntityBank } from '../lib/companyEntity.js';
 import { notifyAdmin } from '../lib/notify.js';
 import { getEurRateOrNull } from '../lib/fx.js';
 import { archiveStored, archivedBy } from '../lib/archive.js';
@@ -19,6 +19,8 @@ import { todayISO } from '../lib/today.js';
 import { syncProjectExpenses, relabelProject } from '../lib/projectExpenses.js';
 import { pdfOfRow } from '../lib/demoPdf.js';
 import JSZip from 'jszip';
+import { buildRecoWorkbook, recoCategory } from '../lib/techReco.js';
+import { buildDocumentPdf, type DocumentData } from '../lib/document-pdf.js';
 
 /**
  * Technology operations (TO): technology services TripleW provides and is
@@ -753,6 +755,83 @@ router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
   res.setHeader('Content-Type', type);
   res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${name.replace(/[^\w.\- ]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
   res.send(buf);
+});
+
+const uploadsDir = process.env.UPLOADS_PATH || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads');
+/** One invoice of the operation (`doc` = a TI generated here, `inv` = an uploaded / linked invoice) with its expenses and its PDF. */
+async function recoSource(toId: number, kind: string, invId: number) {
+  const op = db.prepare('SELECT id, to_number FROM technology_operations WHERE id = ?').get(toId) as any;
+  if (!op) return { error: 'Technology operation not found' };
+  let label = '', pdf: { buf: Buffer; name: string } | null = null, expenses: any[] = [];
+  if (kind === 'doc') {
+    const d = db.prepare('SELECT * FROM invoice_documents WHERE id = ? AND to_id = ?').get(invId, toId) as any;
+    if (!d) return { error: 'Invoice not found on this operation' };
+    label = d.invoice_number || `TI ${d.id}`;
+    expenses = db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? AND e.invoice_document_id = ? ORDER BY e.expense_date, e.id`).all(toId, invId) as any[];
+    try {
+      if (d.status === 'final' && d.file_path && /^[a-zA-Z0-9._-]+$/.test(d.file_path)) {
+        const full = path.join(uploadsDir, 'operation-docs', d.file_path);
+        if (fs.existsSync(full)) pdf = { buf: fs.readFileSync(full), name: d.file_name || `${label}.pdf` };
+      } else {
+        // A draft goes in as the watermarked DRAFT rendering
+        const data = JSON.parse(d.data || '{}') || {};
+        pdf = { buf: await buildDocumentPdf('invoice', applyEntityBank({ ...data, watermark: 'DRAFT' } as DocumentData)), name: `${label}-DRAFT.pdf` };
+      }
+    } catch (err: any) { console.warn('[technology] reco: invoice PDF failed:', err?.message || err); }
+  } else if (kind === 'inv') {
+    const i = db.prepare('SELECT id, invoice_number, file_path, file_name FROM invoices WHERE id = ? AND technology_operation_id = ?').get(invId, toId) as any;
+    if (!i) return { error: 'Invoice not found on this operation' };
+    label = i.invoice_number || `Invoice ${i.id}`;
+    expenses = db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? AND e.billed_invoice_id = ? ORDER BY e.expense_date, e.id`).all(toId, invId) as any[];
+    if (i.file_path && /^[a-zA-Z0-9._-]+$/.test(i.file_path)) {
+      const full = path.join(uploadsDir, 'invoices', i.file_path);
+      try { if (fs.existsSync(full)) pdf = { buf: fs.readFileSync(full), name: i.file_name || `${label}.pdf` }; } catch { /* left out */ }
+    }
+  } else return { error: 'Unknown invoice kind' };
+  return { op, label, expenses, pdf };
+}
+const safeName = (s: string) => String(s).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 150);
+const sendFile = (res: Response, buf: Buffer, name: string, type: string) => {
+  res.setHeader('Content-Type', type);
+  res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\w.\- ]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+  res.send(buf);
+};
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+// GET /api/technology-operations/:id/invoices/:kind/:invId/reco — the invoice's reconciliation Excel (Reco_<invoice#>.xlsx)
+router.get('/:id/invoices/:kind/:invId/reco', async (req: Request, res: Response) => {
+  const src = await recoSource(Number(req.params.id), String(req.params.kind), Number(req.params.invId));
+  if ('error' in src) { res.status(404).json({ error: src.error }); return; }
+  sendFile(res, await buildRecoWorkbook(src.label, src.expenses), `Reco_${safeName(src.label)}.xlsx`, XLSX_TYPE);
+});
+
+// GET /api/technology-operations/:id/invoices/:kind/:invId/zip — <invoice#>.zip: the invoice PDF, Reco_<invoice#>.xlsx
+// and a folder per expense category holding its expense files
+router.get('/:id/invoices/:kind/:invId/zip', async (req: Request, res: Response) => {
+  const src = await recoSource(Number(req.params.id), String(req.params.kind), Number(req.params.invId));
+  if ('error' in src) { res.status(404).json({ error: src.error }); return; }
+  const zip = new JSZip();
+  const used = new Set<string>();
+  const missing: string[] = [];
+  const add = (name: string, buf: Buffer) => {
+    const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+    let n = name;
+    for (let i = 2; used.has(n.toLowerCase()); i++) n = `${base} (${i})${ext}`;
+    used.add(n.toLowerCase());
+    zip.file(n, buf);
+  };
+  if (src.pdf) add(safeName(src.pdf.name) || `${safeName(src.label)}.pdf`, src.pdf.buf);
+  add(`Reco_${safeName(src.label)}.xlsx`, await buildRecoWorkbook(src.label, src.expenses));
+  for (const e of src.expenses) {
+    const buf = expenseFileBuffer(e);
+    if (!buf) { missing.push([e.expense_date, e.supplier_name, e.reference].filter(Boolean).join(' - ') || `expense ${e.id}`); continue; }
+    add(`${safeName(recoCategory(e)) || 'Other'}/${expenseDownloadName(e, buf)}`, buf);
+  }
+  if (missing.length) zip.file('MISSING FILES.txt', `These expenses have no file:\r\n${missing.join('\r\n')}\r\n`);
+  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  res.setHeader('X-Files', String(src.expenses.length - missing.length));
+  res.setHeader('X-Missing', String(missing.length));
+  sendFile(res, out, `${safeName(src.label)}.zip`, 'application/zip');
 });
 
 // POST /api/technology-operations/:id/expenses/download {ids} — the ticked expenses' files in one ZIP
