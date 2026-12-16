@@ -105,7 +105,7 @@ function diskBreakdown(info: ReturnType<typeof getStorageInfo>) {
 
   const dbSize = sizeOf(dbFile, new Set());
   let pdfBytes = 0;
-  try { pdfBytes = Number((db.prepare('SELECT COALESCE(SUM(LENGTH(embedded_pdf)), 0) AS b FROM demo_invoices').get() as any)?.b || 0); } catch { /* no table */ }
+  try { pdfBytes = Number((db.prepare('SELECT COALESCE(SUM(LENGTH(embedded_pdf)), 0) AS b FROM demo_invoices WHERE embedded_pdf IS NOT NULL').get() as any)?.b || 0); } catch { /* no table */ }
   items.push({ label: 'Database', ...dbSize,
     hint: pdfBytes ? `about ${(pdfBytes / 1048576).toFixed(0)} MB of it is supplier invoice PDFs stored inside the database` : undefined });
 

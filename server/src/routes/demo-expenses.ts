@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import db from '../database.js';
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
+import fs from 'fs';
+import { hasPdfSql, loadDemoPdf, pdfOfRow, demoPdfPath, moveEmbeddedPdfs, DEMO_PDF_FOLDER } from '../lib/demoPdf.js';
 import JSZip from 'jszip';
 import { XMLParser } from 'fast-xml-parser';
 import multer from 'multer';
@@ -51,6 +53,8 @@ router.use((req: Request, res: Response, next) => {
   }
   res.on('finish', () => {
     if (res.statusCode >= 400) return;
+    // New uploads' PDFs → files in uploads/supplier-invoices (out of the database)
+    try { if (moveEmbeddedPdfs().moved > 0) db.saveToDisk(); } catch (err: any) { console.error('[supplier-pdfs]', err?.message || err); }
     // A name merged away earlier (typed in, or read off a new upload) → the kept supplier
     try { if (applySupplierAliases() > 0) db.saveToDisk(); } catch (err: any) { console.error('[supplier-aliases]', err?.message || err); }
     syncProjectExpenses();
@@ -73,13 +77,13 @@ const sha256 = (buf: Buffer | Uint8Array | string) =>
 export function backfillDemoInvoicesHash(): void {
   try {
     const rows = db.prepare(
-      `SELECT id, embedded_pdf FROM demo_invoices WHERE file_hash IS NULL AND embedded_pdf IS NOT NULL AND embedded_pdf != ''`
+      `SELECT id FROM demo_invoices WHERE file_hash IS NULL AND ${hasPdfSql()}`
     ).all() as any[];
     let updated = 0;
     for (const r of rows) {
       try {
-        const buf = Buffer.from(r.embedded_pdf as string, 'base64');
-        if (buf.length === 0) continue;
+        const buf = loadDemoPdf(r.id);
+        if (!buf) continue;
         const hash = sha256(buf);
         try {
           db.prepare(`UPDATE demo_invoices SET file_hash = ? WHERE id = ?`).run(hash, r.id);
@@ -2028,7 +2032,10 @@ router.get('/invoices/:id', (req: Request, res: Response) => {
   try {
     const inv = db.prepare('SELECT * FROM demo_invoices WHERE id = ?').get(req.params.id) as any;
     if (!inv) { res.status(404).json({ error: 'Invoice not found' }); return; }
-    res.json(inv);
+    // The pages show the PDF from base64 — read from its file (else the older database copy)
+    const pdf = pdfOfRow(inv);
+    const { pdf_file: _f, ...rest } = inv;
+    res.json({ ...rest, embedded_pdf: pdf ? pdf.toString('base64') : null });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to fetch invoice' });
   }
@@ -2116,13 +2123,21 @@ router.get('/batches', (req: Request, res: Response) => {
 
 /** Supplier invoices about to be deleted: their PDFs go to the Archive. */
 function archiveDemoInvoices(where: string, params: any[], req?: Request) {
-  const rows = db.prepare(`SELECT id, invoice_id, supplier, domain, embedded_pdf, pdf_filename FROM demo_invoices WHERE ${where} AND embedded_pdf IS NOT NULL AND embedded_pdf != ''`).all(...params) as any[];
+  const rows = db.prepare(`SELECT id, invoice_id, supplier, domain, pdf_file, embedded_pdf, pdf_filename FROM demo_invoices WHERE ${where} AND ${hasPdfSql()}`).all(...params) as any[];
   for (const r of rows) {
-    archiveBuffer(Buffer.from(String(r.embedded_pdf), 'base64'), {
+    const meta = {
       section: 'Supplier invoices',
       context: contextOf(r.supplier, `Invoice ${r.invoice_id}`, r.domain === 'sales' ? 'Sales activities' : r.domain === 'project' ? 'Project expenses' : 'Demo expenses'),
       fileName: r.pdf_filename || `${r.invoice_id || 'invoice'}.pdf`,
-    }, req ? archivedBy(req) : undefined);
+    };
+    const by = req ? archivedBy(req) : undefined;
+    // A file in uploads/supplier-invoices is moved to the Archive; an older database copy is written there
+    if (r.pdf_file && demoPdfPath(r.pdf_file) && fs.existsSync(demoPdfPath(r.pdf_file)!)) {
+      archiveStored(DEMO_PDF_FOLDER, r.pdf_file, meta, by);
+    } else {
+      const buf = pdfOfRow(r);
+      if (buf) archiveBuffer(buf, meta, by);
+    }
   }
 }
 
@@ -2154,13 +2169,9 @@ router.delete('/batches/:id', (req: Request, res: Response) => {
  * 'error', 'unreadable', 'not_configured', 'no_file').
  */
 export async function rereadDemoInvoice(id: number): Promise<{ ok: boolean; problem?: string }> {
-  const row = db.prepare('SELECT id, embedded_pdf, pdf_filename, invoice_id, supplier FROM demo_invoices WHERE id = ?').get(id) as any;
-  if (!row?.embedded_pdf) return { ok: false, problem: 'no_file' };
-  let b64 = String(row.embedded_pdf);
-  const at = b64.indexOf('base64,');
-  if (at >= 0) b64 = b64.slice(at + 7);
-  const buf = Buffer.from(b64, 'base64');
-  if (!buf.length) return { ok: false, problem: 'no_file' };
+  const row = db.prepare('SELECT id, pdf_file, embedded_pdf, pdf_filename, invoice_id, supplier FROM demo_invoices WHERE id = ?').get(id) as any;
+  const buf = pdfOfRow(row);
+  if (!buf) return { ok: false, problem: 'no_file' };
   const index = buildSupplierIndex();
   const parsed = await readPdfInvoice(buf, row.pdf_filename || 'invoice.pdf', sha256(buf), index, true);
   if (parsed.aiProblem) return { ok: false, problem: parsed.aiProblem };
@@ -3566,11 +3577,11 @@ router.post('/invoices/:id/accept-check', (req: Request, res: Response) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 router.post('/invoices/:id/reread', async (req: Request, res: Response) => {
   try {
-    const inv = db.prepare('SELECT id, invoice_id, issue_date, supplier, domain, category, amount, vat_amount, currency, embedded_pdf, pdf_filename, file_hash FROM demo_invoices WHERE id = ?').get(req.params.id) as any;
+    const inv = db.prepare('SELECT id, invoice_id, issue_date, supplier, domain, category, amount, vat_amount, currency, pdf_file, embedded_pdf, pdf_filename, file_hash FROM demo_invoices WHERE id = ?').get(req.params.id) as any;
     if (!inv) { res.status(404).json({ error: 'Invoice not found' }); return; }
-    if (!inv.embedded_pdf) { res.status(400).json({ error: 'No PDF stored for this invoice' }); return; }
+    const buf = pdfOfRow(inv);
+    if (!buf) { res.status(400).json({ error: 'No PDF stored for this invoice' }); return; }
     if (!process.env.ANTHROPIC_API_KEY) { res.status(400).json({ error: 'AI reading is not configured (ANTHROPIC_API_KEY)' }); return; }
-    const buf = Buffer.from(inv.embedded_pdf, 'base64');
     const fileHash = inv.file_hash || sha256(buf);
     const index = buildSupplierIndex();
     const read = await readPdfInvoice(buf, inv.pdf_filename || 'invoice.pdf', fileHash, index, req.body?.force === true);
@@ -3720,7 +3731,7 @@ router.get('/full-check', async (req: Request, res: Response) => {
     const rows = db.prepare(`
       SELECT i.id, i.invoice_id, i.issue_date, i.supplier, i.domain, i.category, i.amount, i.vat_amount, i.currency,
         i.fx_rate, i.eur_amount, i.vat_eur_amount, COALESCE(i.file_hash, t.file_hash) as file_hash,
-        (i.embedded_pdf IS NOT NULL AND i.embedded_pdf != '') as has_pdf,
+        ${hasPdfSql('i.')} as has_pdf,
         i.supplier_country, i.supplier_vat,
         t.signature as t_sig, t.status as t_status, t.reasons as t_reasons,
         a.signature as a_sig, a.accepted_by, a.accepted_at

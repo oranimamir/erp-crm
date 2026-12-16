@@ -2422,6 +2422,8 @@ export async function initializeDatabase() {
 
   // Project expenses: supplier invoices (domain 'project') mirrored as technology operation expenses
   try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN to_id INTEGER`); } catch (_) { /* column may already exist */ }
+  // Supplier invoice PDF as a file in uploads/supplier-invoices (lib/demoPdf.ts) instead of base64 in embedded_pdf
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN pdf_file TEXT`); } catch (_) { /* column may already exist */ }
   try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN demo_invoice_id INTEGER`); } catch (_) { /* column may already exist */ }
   // Admin / Employees / Consumables / Logistics … (lib/expenseCategories.ts)
   try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN expense_category TEXT`); } catch (_) { /* column may already exist */ }

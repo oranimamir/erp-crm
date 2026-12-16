@@ -13,6 +13,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import db from '../database.js';
 import { guessExpenseCategory } from './expenseCategories.js';
+import { hasPdfSql, loadDemoPdf } from './demoPdf.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const uploadsBase = process.env.UPLOADS_PATH || path.join(__dirname, '..', '..', 'uploads');
@@ -52,10 +53,9 @@ export function billedOn(demoInvoiceId: number): string | null {
   return r ? r.invoice_number || 'a TI invoice' : null;
 }
 
-function copyPdf(embedded: string | null): { file_path: string | null; sha: string | null } {
-  if (!embedded) return { file_path: null, sha: null };
+function copyPdf(buf: Buffer | null): { file_path: string | null; sha: string | null } {
+  if (!buf) return { file_path: null, sha: null };
   try {
-    const buf = Buffer.from(embedded, 'base64');
     if (!buf.length) return { file_path: null, sha: null };
     fs.mkdirSync(expenseDir, { recursive: true });
     const name = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.pdf`;
@@ -80,7 +80,7 @@ export function syncProjectExpenses(): void {
   try {
     const invoices = db.prepare(`
       SELECT id, invoice_id, issue_date, supplier, category, to_id, amount, vat_amount, currency, fx_rate, eur_amount, pdf_filename,
-        (embedded_pdf IS NOT NULL AND embedded_pdf != '') AS has_pdf
+        ${hasPdfSql()} AS has_pdf
       FROM demo_invoices WHERE domain = 'project'
     `).all() as any[];
     const mirrors = db.prepare(`
@@ -112,7 +112,7 @@ export function syncProjectExpenses(): void {
         eur_amount: inv.eur_amount ?? ((inv.currency || 'EUR').toUpperCase() === 'EUR' ? net : null),
       };
       if (!m) {
-        const pdf = inv.has_pdf ? (db.prepare('SELECT embedded_pdf FROM demo_invoices WHERE id = ?').get(inv.id) as any)?.embedded_pdf : null;
+        const pdf = inv.has_pdf ? loadDemoPdf(inv.id) : null;
         const file = copyPdf(pdf);
         db.prepare(`
           INSERT INTO technology_expenses (to_id, expense_date, supplier_name, reference, net_amount, vat_amount, total_amount,

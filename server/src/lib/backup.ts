@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import archiver from 'archiver';
 import ExcelJS from 'exceljs';
 import db from '../database.js';
+import { hasPdfSql, pdfOfRow } from './demoPdf.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -97,17 +98,13 @@ function addCategorizedInvoices(archive: archiver.Archiver, prefix = ''): void {
   let demoRows: any[] = [];
   try {
     demoRows = db.prepare(
-      `SELECT domain, invoice_id, supplier, pdf_filename, embedded_pdf FROM demo_invoices WHERE embedded_pdf IS NOT NULL`
+      `SELECT domain, invoice_id, supplier, pdf_filename, pdf_file, embedded_pdf FROM demo_invoices WHERE ${hasPdfSql()}`
     ).all() as any[];
   } catch { /* table may not exist */ }
   for (const r of demoRows) {
     const folder = `${prefix}${r.domain === 'sales' ? 'Sales Activities Suppliers' : r.domain === 'project' ? 'Project Expenses Suppliers' : 'Demo Suppliers'}`;
-    let b64 = String(r.embedded_pdf);
-    const at = b64.indexOf('base64,');
-    if (at >= 0) b64 = b64.slice(at + 7); // strip data-URI prefix if present
-    let buf: Buffer;
-    try { buf = Buffer.from(b64, 'base64'); } catch { continue; }
-    if (!buf.length) continue;
+    const buf = pdfOfRow(r);
+    if (!buf) continue;
     let orig = sanitizeName(r.pdf_filename || `${r.supplier || 'invoice'}-${r.invoice_id || ''}`);
     if (!/\.[a-z0-9]+$/i.test(orig)) orig += '.pdf';
     const name = uniqueName(used, folder, orig);
@@ -389,7 +386,7 @@ function rowsOf(sql: string): any[] {
 }
 
 /** Big / binary columns never go into the Excel. */
-const SKIP_COLUMNS = new Set(['embedded_pdf', 'password_hash', 'sha256', 'file_hash']);
+const SKIP_COLUMNS = new Set(['embedded_pdf', 'pdf_file', 'password_hash', 'sha256', 'file_hash']);
 
 async function tabWorkbook(sheets: Array<{ name: string; rows: any[] }>): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
@@ -455,12 +452,9 @@ function tabContent(part: BackupPart): { folder: string; sheets: Array<{ name: s
       ] };
     }
     case 'supplier_invoices': {
-      for (const r of rowsOf(`SELECT domain, invoice_id, supplier, pdf_filename, embedded_pdf FROM demo_invoices WHERE embedded_pdf IS NOT NULL`)) {
-        let b64 = String(r.embedded_pdf);
-        const at = b64.indexOf('base64,');
-        if (at >= 0) b64 = b64.slice(at + 7);
-        const buf = Buffer.from(b64, 'base64');
-        if (!buf.length) continue;
+      for (const r of rowsOf(`SELECT domain, invoice_id, supplier, pdf_filename, pdf_file, embedded_pdf FROM demo_invoices WHERE ${hasPdfSql()}`)) {
+        const buf = pdfOfRow(r);
+        if (!buf) continue;
         const folder = `Supplier Invoices/${r.domain === 'sales' ? 'Sales activities' : r.domain === 'project' ? 'Project expenses' : 'Demo expenses'}`;
         let name = sanitizeName(r.pdf_filename || `${r.supplier || 'invoice'}-${r.invoice_id || ''}`);
         if (!/\.[a-z0-9]+$/i.test(name)) name += '.pdf';

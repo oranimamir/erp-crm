@@ -17,6 +17,7 @@ import { expenseCategories, addExpenseCategory, knownCategory, guessExpenseCateg
 import { deleteInvoiceDocument } from './invoice-documents.js';
 import { todayISO } from '../lib/today.js';
 import { syncProjectExpenses, relabelProject } from '../lib/projectExpenses.js';
+import { pdfOfRow } from '../lib/demoPdf.js';
 
 /**
  * Technology operations (TO): technology services TripleW provides and is
@@ -716,9 +717,10 @@ router.get('/:id/expenses/:expenseId/file', (req: Request, res: Response) => {
     try { buf = fs.readFileSync(stored); } catch { buf = null; }
   }
   if (!buf && e.demo_invoice_id) {
-    const inv = db.prepare('SELECT embedded_pdf, pdf_filename FROM demo_invoices WHERE id = ?').get(e.demo_invoice_id) as any;
-    if (inv?.embedded_pdf) {
-      buf = Buffer.from(inv.embedded_pdf, 'base64');
+    const inv = db.prepare('SELECT pdf_file, embedded_pdf, pdf_filename FROM demo_invoices WHERE id = ?').get(e.demo_invoice_id) as any;
+    const pdf = pdfOfRow(inv);
+    if (pdf) {
+      buf = pdf;
       // Put the copy back so the next look is a plain read
       try {
         const dir = path.join(process.env.UPLOADS_PATH || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'uploads'), 'technology-expenses');

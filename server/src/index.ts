@@ -51,6 +51,7 @@ import backupRoutes, { backupDownloadByLink } from './routes/backup.js';
 import warehouseStockRoutes from './routes/warehouse-stock.js';
 import notificationRoutes from './routes/notifications.js';
 import demoExpenseRoutes, { backfillDemoInvoicesFx, backfillDemoInvoicesHash } from './routes/demo-expenses.js';
+import { migrateEmbeddedPdfs } from './lib/demoPdf.js';
 import employeeExpenseRoutes, { backfillEmployeeExpensesHash } from './routes/employee-expenses.js';
 import workingCapitalRoutes from './routes/working-capital.js';
 import healthRoutes from './routes/health.js';
@@ -198,6 +199,8 @@ try {
 // at module-import time and threw "Cannot read properties of undefined (reading
 // 'prepare')" because db.sqlDb didn't exist yet — see deploy logs from 2026-05.
 backfillDemoInvoicesHash();
+// Supplier invoice PDFs out of the database into uploads/supplier-invoices (verified, then the copy is cleared)
+migrateEmbeddedPdfs();
 backfillEmployeeExpensesHash();
 
 // Backfill eur_amount for non-EUR invoices that are missing it

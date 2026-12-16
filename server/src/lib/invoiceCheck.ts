@@ -17,6 +17,7 @@
 import crypto from 'crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import db from '../database.js';
+import { hasPdfSql, loadDemoPdf } from './demoPdf.js';
 import {
   pdfText, hasUsableText, isPdf, buildReadParams, parseReadResponse, readingHolds, rememberExtraction,
   cachedInvoiceExtraction, costUsd, isCreditError, MODELS, type ReadMode,
@@ -193,7 +194,7 @@ export async function runTriage(force = false, scope: Scope = null): Promise<voi
     SELECT i.id, i.invoice_id, i.issue_date, i.supplier, i.amount, i.vat_amount, i.currency, i.file_hash,
       i.supplier_country, i.supplier_vat, t.signature as t_sig
     FROM demo_invoices i LEFT JOIN invoice_triage t ON t.invoice_id = i.id
-    WHERE i.embedded_pdf IS NOT NULL AND i.embedded_pdf != ''${scope ? ' AND i.domain = ?' : ''}
+    WHERE ${hasPdfSql('i.')}${scope ? ' AND i.domain = ?' : ''}
     ORDER BY i.id
   `).all(...(scope ? [scope] : [])) as any[];
   const todo = force ? rows : rows.filter(r => r.t_sig !== invoiceSignature(r));
@@ -202,8 +203,7 @@ export async function runTriage(force = false, scope: Scope = null): Promise<voi
   try {
     for (const r of todo) {
       try {
-        const pdfRow = db.prepare('SELECT embedded_pdf FROM demo_invoices WHERE id = ?').get(r.id) as any;
-        const file = Buffer.from(pdfRow?.embedded_pdf || '', 'base64');
+        const file = loadDemoPdf(r.id) || Buffer.alloc(0);
         const hash = r.file_hash || sha256(file);
         let t = db.prepare('SELECT text, pages FROM invoice_texts WHERE file_hash = ?').get(hash) as any;
         if (!t) {
@@ -325,8 +325,8 @@ async function sendStage(mode: ReadMode, maxUsd: number, scope: Scope, runId: nu
         const t = db.prepare('SELECT text FROM invoice_texts WHERE file_hash = ?').get(c.hash) as any;
         params = buildReadParams(mode, { text: t?.text || '' }, categories);
       } else {
-        const r = db.prepare('SELECT embedded_pdf FROM demo_invoices WHERE id = ?').get(c.invoiceId) as any;
-        params = r?.embedded_pdf ? buildReadParams(mode, { file: Buffer.from(r.embedded_pdf, 'base64') }, categories) : null;
+        const file = loadDemoPdf(c.invoiceId);
+        params = file ? buildReadParams(mode, { file }, categories) : null;
       }
       if (!params) continue;
       const size = JSON.stringify(params).length;
@@ -428,7 +428,7 @@ function untriagedCount(scope: Scope): number {
   const rows = db.prepare(`
     SELECT i.amount, i.vat_amount, i.currency, i.invoice_id, i.issue_date, i.supplier, t.signature
     FROM demo_invoices i LEFT JOIN invoice_triage t ON t.invoice_id = i.id
-    WHERE i.embedded_pdf IS NOT NULL AND i.embedded_pdf != ''${scope ? ' AND i.domain = ?' : ''}
+    WHERE ${hasPdfSql('i.')}${scope ? ' AND i.domain = ?' : ''}
   `).all(...(scope ? [scope] : [])) as any[];
   return rows.filter(r => r.signature !== invoiceSignature(r)).length;
 }
