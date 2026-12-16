@@ -760,17 +760,23 @@ router.post('/:id/expenses/download', async (req: Request, res: Response) => {
   const toId = Number(req.params.id);
   const op = db.prepare('SELECT id, to_number, title FROM technology_operations WHERE id = ?').get(toId) as any;
   if (!op) { res.status(404).json({ error: 'Technology operation not found' }); return; }
+  // ids = the ticked expenses; all: true = every expense of the operation, in a folder per invoice
+  const all = req.body?.all === true;
   const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 2000);
-  if (!ids.length) { res.status(400).json({ error: 'No expenses chosen' }); return; }
-  const rows = db.prepare(`SELECT id, file_path, file_name, demo_invoice_id, expense_date, supplier_name, reference FROM technology_expenses
-    WHERE to_id = ? AND id IN (${ids.map(() => '?').join(',')}) ORDER BY expense_date, id`).all(toId, ...ids) as any[];
+  if (!all && !ids.length) { res.status(400).json({ error: 'No expenses chosen' }); return; }
+  const rows = (all
+    ? db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? ORDER BY e.expense_date, e.id`).all(toId)
+    : db.prepare(`${EXPENSE_SELECT} WHERE e.to_id = ? AND e.id IN (${ids.map(() => '?').join(',')}) ORDER BY e.expense_date, e.id`).all(toId, ...ids)) as any[];
+  const byInvoice = all || req.body?.folders === 'invoice';
+  const folderOf = (e: any) => !byInvoice ? ''
+    : `${String(e.invoice_number || (e.billed_invoice_number ? `${e.billed_invoice_number} (uploaded)` : 'Not invoiced')).replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim() || 'Not invoiced'}/`;
   const zip = new JSZip();
   const used = new Set<string>();
   const missing: string[] = [];
   for (const e of rows) {
     const buf = expenseFileBuffer(e);
     if (!buf) { missing.push([e.expense_date, e.supplier_name, e.reference].filter(Boolean).join(' - ') || `expense ${e.id}`); continue; }
-    let name = expenseDownloadName(e, buf);
+    let name = folderOf(e) + expenseDownloadName(e, buf);
     const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
     for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base} (${n})${ext}`;
     used.add(name.toLowerCase());

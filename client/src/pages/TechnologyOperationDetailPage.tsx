@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt, RefreshCw, Download,
+  ArrowLeft, Cpu, Loader2, Upload, Plus, Pencil, Trash2, Eye, Check, X, AlertTriangle, FileText, Receipt, RefreshCw, Download, FileSpreadsheet, FolderDown,
 } from 'lucide-react';
 import api from '../lib/api';
 import { formatDate, todayISO } from '../lib/dates';
@@ -13,6 +13,7 @@ import FilePreviewModal from '../components/ui/FilePreviewModal';
 import TechnologyOperationFormModal, { type TechnologyOperation } from '../components/TechnologyOperationFormModal';
 import { TO_STATUSES, toStatusOf } from '../lib/toStatus';
 import ExpenseCategoryMonthTable from '../components/ExpenseCategoryMonthTable';
+import { exportExpensesExcel } from '../lib/expenseExport';
 
 /**
  * One technology operation: its expenses (supplier invoices / receipts uploaded
@@ -123,6 +124,8 @@ export default function TechnologyOperationDetailPage() {
   // Ticked expenses go on the next invoice
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [downloading, setDownloading] = useState(false);
+  const [downloadingAll, setDownloadingAll] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const [pdf, setPdf] = useState<{ name: string; url: string | null; invoiceId: number } | null>(null);
   const [categories, setCategories] = useState<string[]>([]);
@@ -438,6 +441,24 @@ export default function TechnologyOperationDetailPage() {
     } catch (err: any) { addToast(await errorOf(err, 'Could not download the files'), 'error'); }
     finally { setDownloading(false); }
   };
+  const withFileCount = op.expenses.filter(withFile).length;
+  const downloadAll = async () => {
+    setDownloadingAll(true);
+    try {
+      const res = await api.post(`/technology-operations/${id}/expenses/download`, { all: true }, { responseType: 'blob' });
+      saveBlob(res.data, nameFrom(res.headers['content-disposition'], `${op.to_number || 'TO'} expenses.zip`));
+      const missing = Number(res.headers['x-missing'] || 0);
+      addToast(`${res.headers['x-files'] || withFileCount} file(s) downloaded, a folder per invoice${missing ? ` — ${missing} expense(s) without a file (listed in the ZIP)` : ''}`, 'success');
+    } catch (err: any) { addToast(await errorOf(err, 'Could not download the files'), 'error'); }
+    finally { setDownloadingAll(false); }
+  };
+  const exportExcel = async () => {
+    setExporting(true);
+    try {
+      await exportExpensesExcel([op.to_number, op.title].filter(Boolean).join(' — '), `${op.to_number || 'TO'} expenses ${todayISO()}`, op.expenses);
+    } catch (err: any) { addToast(err?.message || 'Could not build the Excel file', 'error'); }
+    finally { setExporting(false); }
+  };
   const allTicked = op.expenses.length > 0 && op.expenses.every(e => selected.has(e.id));
   const someTicked = !allTicked && op.expenses.some(e => selected.has(e.id));
   const totalEur = sumEur(op.expenses);
@@ -542,6 +563,14 @@ export default function TechnologyOperationDetailPage() {
               {rereadingAll ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />} Re-read {unread} without amount
             </Button>
           )}
+          <Button variant="secondary" size="sm" onClick={exportExcel} disabled={!op.expenses.length || exporting}
+            title="Every expense in Excel, grouped by the invoice it is on (EUR and original amounts, date, category)">
+            {exporting ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />} Export Excel
+          </Button>
+          <Button variant="secondary" size="sm" onClick={downloadAll} disabled={!withFileCount || downloadingAll}
+            title="Every expense file in one ZIP, a folder per invoice">
+            {downloadingAll ? <Loader2 size={14} className="animate-spin" /> : <FolderDown size={14} />} Download all files{withFileCount ? ` (${withFileCount})` : ''}
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => startEdit(null)} disabled={editingId !== null}><Plus size={14} /> Add manually</Button>
           <Button variant="secondary" size="sm" onClick={() => fileInput.current?.click()} disabled={uploading > 0}>
             {uploading ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Upload
