@@ -13,7 +13,7 @@ import Pagination from '../components/ui/Pagination';
 import ConfirmDialog from '../components/ui/ConfirmDialog';
 import EmptyState from '../components/ui/EmptyState';
 import Badge from '../components/ui/Badge';
-import { Plus, Users, Pencil, Trash2, UserPlus, Mail, Clock, XCircle, Copy, Bell, BellOff, CheckCircle, Link } from 'lucide-react';
+import { Plus, Users, Pencil, Trash2, UserPlus, Mail, Clock, XCircle, Copy, Bell, BellOff, CheckCircle, Link, LogOut } from 'lucide-react';
 import { formatDate } from '../lib/dates';
 import BackupRecipients from '../components/BackupRecipients';
 import PaymentRecipients from '../components/PaymentRecipients';
@@ -169,6 +169,18 @@ export default function AdminUsersPage() {
       setRules(prev => prev && { ...prev, users: prev.users.map(u => u.id === userId ? { ...u, notify_on_changes: res.data.notify_on_changes } : u) });
     } catch (err: any) {
       addToast(err.response?.data?.error || 'Failed to update notification setting', 'error');
+    }
+  };
+
+  // Ends every session of a user: they sign in again on every browser
+  const handleLogoutAll = async (u: any) => {
+    if (!window.confirm(`Sign ${u.display_name || u.username} out on every browser? They will need to sign in again.`)) return;
+    try {
+      const { data } = await api.post(`/users/${u.id}/logout-all`, {});
+      addToast(data.ended ? `Signed out on ${data.ended} browser${data.ended === 1 ? '' : 's'}` : 'They were not signed in anywhere', 'success');
+      setUsers(prev => prev.map(x => x.id === u.id ? { ...x, active_sessions: 0 } as any : x));
+    } catch (err: any) {
+      addToast(err.response?.data?.error || 'Could not sign the user out', 'error');
     }
   };
 
@@ -342,6 +354,13 @@ export default function AdminUsersPage() {
                           <button onClick={() => handleTestEmail(u.id)} disabled={testingEmail === u.id}
                             title={`Send a test email to ${u.email} (checks that login codes can reach it)`}
                             className="p-1.5 text-gray-400 hover:text-primary-600 rounded disabled:opacity-50"><Mail size={16} /></button>
+                        )}
+                        {u.id !== currentUser?.id && (u as any).active_sessions > 0 && (
+                          <button onClick={() => handleLogoutAll(u)}
+                            title={`Signed in on ${(u as any).active_sessions} browser${(u as any).active_sessions === 1 ? '' : 's'} — click to sign out everywhere`}
+                            className="relative p-1.5 text-gray-400 hover:text-red-600 rounded"><LogOut size={16} />
+                            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] rounded-full bg-green-500 text-white text-[9px] leading-[14px] text-center">{(u as any).active_sessions}</span>
+                          </button>
                         )}
                         <button onClick={() => openEdit(u)} className="p-1.5 text-gray-400 hover:text-primary-600 rounded"><Pencil size={16} /></button>
                         {u.id !== currentUser?.id && (

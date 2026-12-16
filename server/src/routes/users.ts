@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import db from '../database.js';
 import { removeMutesForUser, sendTestEmail } from '../lib/notify.js';
 import { removePaymentRecipientUser } from '../lib/paymentEmail.js';
+import { liveSessionCounts, revokeUserSessions } from '../lib/sessions.js';
 
 const router = Router();
 
@@ -43,7 +44,10 @@ router.get('/', requireAdmin, (req: Request, res: Response) => {
   const total = (db.prepare(`SELECT COUNT(*) as count FROM users ${where}`).get(...params) as any).count;
   const users = db.prepare(
     `SELECT id, username, display_name, email, role, notify_on_changes, created_at, updated_at FROM users ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`
-  ).all(...params, limit, offset);
+  ).all(...params, limit, offset) as any[];
+  // How many browsers each user is signed in on now
+  const live = liveSessionCounts();
+  for (const u of users) u.active_sessions = live.get(Number(u.id)) || 0;
 
   res.json({ data: users, total, page, limit, totalPages: Math.ceil(total / limit) });
 });
@@ -114,6 +118,8 @@ router.put('/:id', requireAdmin, (req: Request, res: Response) => {
     db.prepare(
       `UPDATE users SET display_name=?, email=?, role=?, password_hash=?, updated_at=datetime('now') WHERE id=?`
     ).run(nextName, nextEmail, role, password_hash, req.params.id);
+    // A password set by an admin signs the user out everywhere
+    revokeUserSessions(Number(req.params.id));
   } else {
     db.prepare(
       `UPDATE users SET display_name=?, email=?, role=?, updated_at=datetime('now') WHERE id=?`
@@ -138,10 +144,18 @@ router.delete('/:id', requireAdmin, (req: Request, res: Response) => {
     res.status(404).json({ error: 'User not found' });
     return;
   }
+  revokeUserSessions(userId);
   removeMutesForUser(userId);
   removeBackupRecipientUser(userId);
   removePaymentRecipientUser(userId);
   res.json({ message: 'User deleted' });
+});
+
+// POST /:id/logout-all — ends every session of that user (they sign in again)
+router.post('/:id/logout-all', requireAdmin, (req: Request, res: Response) => {
+  const user = db.prepare('SELECT id FROM users WHERE id = ?').get(req.params.id) as any;
+  if (!user) { res.status(404).json({ error: 'User not found' }); return; }
+  res.json({ ended: revokeUserSessions(Number(user.id)) });
 });
 
 // Toggle notify_on_changes for a user

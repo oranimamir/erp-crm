@@ -1430,11 +1430,8 @@ export default function SupplierInvoicesPage() {
               // Helpers
               const fmt = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
               const downloadFile = (exp: EmployeeExpense) => {
-                const token = localStorage.getItem('token');
-                fetch(`/api/employee-expenses/${exp.id}/file`, {
-                  headers: { Authorization: `Bearer ${token}` },
-                })
-                  .then(r => r.blob())
+                api.get(`/employee-expenses/${exp.id}/file`, { responseType: 'blob' })
+                  .then(r => r.data as Blob)
                   .then(blob => {
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');

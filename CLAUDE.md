@@ -20,7 +20,7 @@ React + TS + Vite client / Node + Express + TS server. sql.js (SQLite in-memory 
 - `client/src/lib/dates.ts` — `formatDate()` returns DD/MM/YYYY (EU format)
 
 ## Patterns
-- Auth: JWT via `req.user.userId`; `authenticateToken` re-reads the user row each request (deleted user → 401, role from DB, not the token)
+- Auth: JWT via `req.user.userId`; `authenticateToken` re-reads the user row each request (deleted user → 401, role from DB, not the token). The JWT is in the httpOnly cookie `erp_session` (SameSite Lax, Secure over https; never in localStorage, never a Bearer header — only `x-api-key` service calls skip it) and names a `user_sessions` row (`lib/sessions.ts`): ended by logout (`POST /api/auth/logout`), "Sign out everywhere" (Settings → Account, `POST /api/auth/logout-all`), an admin (User Management → Users, sign-out icon with the live session count, `POST /api/users/:id/logout-all`), a password change (other sessions) / admin password reset / user delete, 12 h without use (renewed at most every 10 min) or 7 days after sign-in. Changes (non-GET) need the header `X-Requested-With: XMLHttpRequest` (the `api` axios instance sends it; 403 without) — use `api`, never bare `fetch`
 - Migrations: try/catch `ALTER TABLE` at bottom of `initializeDatabase()`
 - Currency: store `amount` + `currency` + `fx_rate` + `eur_amount`; aggregate via `COALESCE(eur_amount, amount)`; display EUR throughout
 - Theme: Zoho-CRM style tokens (primary blue, slate greys, radii, Lato) in `client/src/index.css` `@theme` — restyle there, don't move controls

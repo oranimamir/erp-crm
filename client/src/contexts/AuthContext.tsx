@@ -11,11 +11,12 @@ interface User {
 
 interface AuthContextType {
   user: User | null;
-  token: string | null;
   login: (username: string, password: string) => Promise<{ step: 'done' } | { step: 'otp'; userId: number }>;
   verifyOtp: (userId: number, code: string) => Promise<void>;
   resendOtp: (userId: number) => Promise<void>;
   logout: () => void;
+  /** Ends this user's sessions on every browser, this one too */
+  logoutEverywhere: () => Promise<void>;
   loading: boolean;
 }
 
@@ -23,24 +24,16 @@ const AuthContext = createContext<AuthContextType>(null!);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
+  // The session is a cookie the page can't see: ask the server who is signed in
   useEffect(() => {
-    if (token) {
-      api.get('/auth/me')
-        .then(res => setUser(res.data))
-        .catch(() => {
-          localStorage.removeItem('token');
-          localStorage.removeItem('user');
-          setToken(null);
-        })
-        .finally(() => setLoading(false));
-    } else {
-      setLoading(false);
-    }
-  }, [token]);
+    api.get('/auth/me')
+      .then(res => setUser(res.data))
+      .catch(() => setUser(null))
+      .finally(() => setLoading(false));
+  }, []);
 
   // Proof from /login that the password was right; the code step needs it
   const otpChallenge = useRef('');
@@ -51,9 +44,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       otpChallenge.current = res.data.challenge || '';
       return { step: 'otp', userId: res.data.user_id };
     }
-    localStorage.setItem('token', res.data.token);
-    localStorage.setItem('user', JSON.stringify(res.data.user));
-    setToken(res.data.token);
     setUser(res.data.user);
     return { step: 'done' };
   };
@@ -61,9 +51,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const verifyOtp = async (userId: number, code: string): Promise<void> => {
     const res = await api.post('/auth/verify-otp', { user_id: userId, code, challenge: otpChallenge.current });
     otpChallenge.current = '';
-    localStorage.setItem('token', res.data.token);
-    localStorage.setItem('user', JSON.stringify(res.data.user));
-    setToken(res.data.token);
     setUser(res.data.user);
   };
 
@@ -72,15 +59,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    setToken(null);
+    // Ends the session on the server too (not just in this browser)
+    api.post('/auth/logout').catch(() => { /* the cookie expires anyway */ });
+    setUser(null);
+    navigate('/login');
+  };
+
+  const logoutEverywhere = async () => {
+    await api.post('/auth/logout-all');
     setUser(null);
     navigate('/login');
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, verifyOtp, resendOtp, logout, loading }}>
+    <AuthContext.Provider value={{ user, login, verifyOtp, resendOtp, logout, logoutEverywhere, loading }}>
       {children}
     </AuthContext.Provider>
   );

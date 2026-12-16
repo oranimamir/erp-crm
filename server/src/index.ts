@@ -82,8 +82,8 @@ if (!process.env.JWT_SECRET) {
 }
 
 // ── Security headers ────────────────────────────────────────────────────────
-// The CSP is the backstop against XSS: the session token lives in
-// localStorage, so injected script must not run or reach another host.
+// The CSP is the backstop against XSS: injected script must not run or reach
+// another host (the session itself is an httpOnly cookie scripts can't read).
 // blob: covers PDF/image previews, which are object URLs of fetched files.
 app.use(helmet({
   crossOriginEmbedderPolicy: false, // Allow file previews/embeds

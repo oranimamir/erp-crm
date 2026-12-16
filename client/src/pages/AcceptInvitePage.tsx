@@ -50,14 +50,13 @@ export default function AcceptInvitePage() {
 
     setLoading(true);
     try {
-      const res = await api.post('/auth/accept-invite', {
+      await api.post('/auth/accept-invite', {
         token,
         username: username.trim(),
         password,
         display_name: displayName.trim() || undefined,
       });
-      localStorage.setItem('token', res.data.token);
-      localStorage.setItem('user', JSON.stringify(res.data.user));
+      // Signed in: the server set the session cookie
       window.location.href = '/dashboard';
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to create account');

@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import db from '../database.js';
 import { requestUser } from '../lib/archive.js';
+import { readCookie, SESSION_COOKIE, useSession, MAX_MS } from '../lib/sessions.js';
 
 // If JWT_SECRET isn't set we fall back to an ephemeral random secret for the
 // lifetime of this process — never a hardcoded constant. Production is
@@ -42,17 +43,17 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
     return;
   }
 
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  // The session token lives in an httpOnly cookie (page scripts can't read it)
+  const token = readCookie(req, SESSION_COOKIE);
 
   if (!token) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
 
-  let decoded: AuthPayload;
+  let decoded: AuthPayload & { sid?: string };
   try {
-    decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as AuthPayload;
+    decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as AuthPayload & { sid?: string };
   } catch {
     res.status(401).json({ error: 'Invalid or expired token' });
     return;
@@ -60,6 +61,20 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
   // A login challenge (password checked, code not yet) is never a session
   if ((decoded as any).purpose) {
     res.status(401).json({ error: 'Invalid or expired token' });
+    return;
+  }
+  // The session must still be open on the server: a logout, "log out
+  // everywhere", 12 hours without use or 7 days since sign-in end it
+  if (!useSession(decoded.sid, Number(decoded.userId))) {
+    res.status(401).json({ error: 'Your session has ended — please sign in again' });
+    return;
+  }
+  (req as any).sessionId = decoded.sid;
+  // A cookie goes with every request to this site, also one another site makes
+  // the browser send; a custom header can only come from this app's own pages
+  // (another site's form or script can't add it), so changes require it
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers['x-requested-with'] !== 'XMLHttpRequest') {
+    res.status(403).json({ error: 'Request refused (missing app header)' });
     return;
   }
 
@@ -76,8 +91,21 @@ export function authenticateToken(req: Request, res: Response, next: NextFunctio
   requestUser.run({ id: user.id, name: req.user.display_name }, () => next());
 }
 
-export function generateToken(payload: AuthPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: '24h', algorithm: 'HS256' });
+/** The signed session token for the cookie: who and which session (lib/sessions.ts). */
+export function generateToken(payload: AuthPayload, sid: string): string {
+  return jwt.sign({ ...payload, sid }, JWT_SECRET, { expiresIn: Math.floor(MAX_MS / 1000), algorithm: 'HS256' });
+}
+
+/** The session id in the request's cookie, if its token is valid (for logout). */
+export function sessionIdOf(req: Request): string | null {
+  const token = readCookie(req, SESSION_COOKIE);
+  if (!token) return null;
+  try {
+    const d = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as any;
+    return typeof d?.sid === 'string' ? d.sid : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

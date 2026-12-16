@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Settings, Lock, Monitor, Sun, Moon, Download, DatabaseBackup, Clock, HardDrive, CheckCircle, AlertTriangle, Trash2, User, Mail, Sparkles } from 'lucide-react';
+import { Settings, Lock, Monitor, Sun, Moon, Download, DatabaseBackup, Clock, HardDrive, CheckCircle, AlertTriangle, Trash2, User, Mail, Sparkles, LogOut } from 'lucide-react';
 import BackupDownloadPicker from '../components/BackupDownloadPicker';
 import { Link, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
@@ -51,7 +51,7 @@ const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'F
 export default function SettingsPage() {
   const { addToast } = useToast();
   const { theme, toggleTheme } = useTheme();
-  const { user } = useAuth();
+  const { user, logoutEverywhere } = useAuth();
   const [params, setParams] = useSearchParams();
   const tabs = SETTINGS_TABS.filter(t => !t.admin || user?.role === 'admin');
   const tab: SettingsTab = tabs.find(t => t.id === params.get('tab'))?.id ?? 'account';
@@ -156,11 +156,11 @@ export default function SettingsPage() {
     }
     setSaving(true);
     try {
-      await api.post('/auth/change-password', {
+      const res = await api.post('/auth/change-password', {
         current_password: currentPassword,
         new_password: newPassword,
       });
-      addToast('Password changed successfully', 'success');
+      addToast(res.data?.message || 'Password changed successfully', 'success');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -259,6 +259,27 @@ export default function SettingsPage() {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Sessions */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm">
+        <div className="px-6 py-4 border-b border-gray-200">
+          <h2 className="text-base font-semibold text-gray-900 flex items-center gap-2">
+            <LogOut size={16} className="text-gray-500" />
+            Signed-in browsers
+          </h2>
+        </div>
+        <div className="p-6 flex flex-wrap items-center gap-3">
+          <p className="text-sm text-gray-600 flex-1 min-w-[16rem]">
+            You stay signed in while you work; after 12 hours without use (and at the latest 7 days after signing in) you are asked to sign in again.
+            Lost a laptop or signed in on someone else's computer? Sign out everywhere.
+          </p>
+          <button type="button"
+            onClick={() => { if (window.confirm('Sign out on every browser and device, this one included?')) void logoutEverywhere().catch(() => addToast('Could not sign out everywhere', 'error')); }}
+            className="px-4 py-2 border border-red-200 text-red-700 text-sm font-medium rounded-lg hover:bg-red-50 transition-colors">
+            Sign out everywhere
+          </button>
+        </div>
       </div>
 
       {/* Appearance */}

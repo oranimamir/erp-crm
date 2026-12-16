@@ -2473,6 +2473,21 @@ export async function initializeDatabase() {
   try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approved_at TEXT`); } catch (_) { /* column may already exist */ }
   try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_note TEXT`); } catch (_) { /* column may already exist */ }
 
+  // Sign-in sessions (lib/sessions.ts): one row per signed-in browser, so a
+  // logout ends the session on the server and "log out everywhere" can end all
+  db.exec(`CREATE TABLE IF NOT EXISTS user_sessions (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+    idle_expires_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    user_agent TEXT,
+    ip TEXT
+  )`);
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`); } catch (_) { /* exists */ }
+
   // Referential integrity is only as good as the last migration — surface any
   // violation in the logs rather than letting it rot silently as it did before.
   try {

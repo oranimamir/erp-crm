@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import db from '../database.js';
-import { authenticateToken, generateToken, generateOtpChallenge, otpChallengeValid } from '../middleware/auth.js';
+import { authenticateToken, generateToken, generateOtpChallenge, otpChallengeValid, sessionIdOf } from '../middleware/auth.js';
+import { createSession, setSessionCookie, clearSessionCookie, revokeSession, revokeUserSessions } from '../lib/sessions.js';
 import { sendOtpEmail, notifyAdmin } from '../lib/notify.js';
 
 const router = Router();
@@ -92,10 +93,10 @@ router.post('/verify-otp', (req: Request, res: Response) => {
     return;
   }
 
-  const token = generateToken({ userId: user.id, username: user.username, display_name: user.display_name || user.username, role: user.role });
+  const sid = createSession(user.id, req);
+  setSessionCookie(req, res, generateToken({ userId: user.id, username: user.username, display_name: user.display_name || user.username, role: user.role }, sid));
   notifyAdmin({ action: 'logged in', entity: 'User', label: user.display_name || user.username, performedBy: user.display_name || user.username });
   res.json({
-    token,
     user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
   });
 });
@@ -184,15 +185,16 @@ router.post('/accept-invite', (req: Request, res: Response) => {
     "UPDATE user_invitations SET accepted_at = datetime('now') WHERE id = ?"
   ).run(invitation.id);
 
-  const jwtToken = generateToken({
-    userId: result.lastInsertRowid as number,
+  const newUserId = Number(result.lastInsertRowid);
+  const sid = createSession(newUserId, req);
+  setSessionCookie(req, res, generateToken({
+    userId: newUserId,
     username,
     display_name: finalDisplayName,
     role: invitation.role || 'user',
-  });
+  }, sid));
 
   res.status(201).json({
-    token: jwtToken,
     user: {
       id: result.lastInsertRowid,
       username,
@@ -268,7 +270,23 @@ router.post('/change-password', authenticateToken, (req: Request, res: Response)
 
   const hash = bcrypt.hashSync(new_password, 10);
   db.prepare(`UPDATE users SET password_hash=?, updated_at=datetime('now') WHERE id=?`).run(hash, req.user!.userId);
-  res.json({ message: 'Password changed successfully' });
+  // A new password ends every other signed-in browser of this user
+  const ended = revokeUserSessions(req.user!.userId, (req as any).sessionId);
+  res.json({ message: ended ? `Password changed — signed out on ${ended} other browser${ended === 1 ? '' : 's'}` : 'Password changed successfully' });
+});
+
+/** Ends this browser's session (server side too) and removes the cookie. */
+router.post('/logout', (req: Request, res: Response) => {
+  revokeSession(sessionIdOf(req));
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+/** Ends every session of the signed-in user, this one included. */
+router.post('/logout-all', authenticateToken, (req: Request, res: Response) => {
+  const ended = revokeUserSessions(req.user!.userId);
+  clearSessionCookie(req, res);
+  res.json({ ok: true, ended });
 });
 
 export default router;
