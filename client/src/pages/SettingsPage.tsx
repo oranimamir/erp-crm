@@ -24,6 +24,8 @@ interface StorageInfo {
   backups_path: string;
   backups_path_from_env: boolean;
   looks_ephemeral: boolean;
+  db_engine?: string;
+  continuous_backup?: { bucket: string; path: string } | null;
   row_counts: Record<string, number | null>;
   uploads_file_count: number;
   uploads_total_bytes: number;
@@ -565,6 +567,24 @@ export default function SettingsPage() {
                     </div>
                   </div>
                 )}
+
+                {/* Continuous database backup (Litestream) */}
+                <div className={`flex items-start gap-2 rounded-lg border px-4 py-3 ${storage.continuous_backup ? 'bg-green-50 border-green-200' : 'bg-gray-50 border-gray-200'}`}>
+                  {storage.continuous_backup
+                    ? <CheckCircle size={18} className="text-green-600 shrink-0 mt-0.5" />
+                    : <AlertTriangle size={18} className="text-gray-400 shrink-0 mt-0.5" />}
+                  <div>
+                    <p className={`text-sm font-semibold ${storage.continuous_backup ? 'text-green-800' : 'text-gray-700'}`}>
+                      Continuous database backup: {storage.continuous_backup ? 'on' : 'off'}
+                    </p>
+                    <p className={`text-xs mt-0.5 ${storage.continuous_backup ? 'text-green-700' : 'text-gray-500'}`}>
+                      {storage.continuous_backup
+                        ? <>Every change is copied within seconds to bucket <code>{storage.continuous_backup.bucket}/{storage.continuous_backup.path}</code> (14 days of history); a new volume is restored from it automatically.</>
+                        : <>Set the Railway variables <code>LITESTREAM_BUCKET</code>, <code>LITESTREAM_ENDPOINT</code>, <code>LITESTREAM_ACCESS_KEY_ID</code> and <code>LITESTREAM_SECRET_ACCESS_KEY</code> to copy every change to cloud storage. The scheduled backups still run either way.</>}
+                      {storage.db_engine && <span className="block text-gray-400 mt-0.5">Database engine: {storage.db_engine}</span>}
+                    </p>
+                  </div>
+                </div>
 
                 {/* Paths */}
                 <div className="grid grid-cols-1 gap-2 text-sm">

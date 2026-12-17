@@ -8,3 +8,4 @@ erp-backup-*.zip
 
 # Claude Code local (personal) settings
 .claude/settings.local.json
+/bin/

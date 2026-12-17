@@ -1,0 +1,17 @@
+# Continuous backup of the SQLite database to S3-compatible storage (e.g. Cloudflare R2).
+# Used only when the LITESTREAM_* variables are set (see scripts/start.sh).
+# Every change is shipped within ~1 s; a full snapshot is taken daily and
+# history is kept for 14 days (restore to any point in that window).
+dbs:
+  - path: ${DB_PATH}
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: ${LITESTREAM_PATH}
+        endpoint: ${LITESTREAM_ENDPOINT}
+        region: ${LITESTREAM_REGION}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}
+        sync-interval: 1s
+        snapshot-interval: 24h
+        retention: 336h

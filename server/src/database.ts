@@ -62,6 +62,7 @@ export function getStorageInfo() {
     db_file_size: dbStat?.size ?? 0,
     db_file_modified: dbStat?.mtime?.toISOString() ?? null,
     db_engine: db.engine,
+    continuous_backup: process.env.LITESTREAM_ACTIVE ? { bucket: process.env.LITESTREAM_BUCKET || '', path: process.env.LITESTREAM_PATH || '' } : null,
     uploads_path: uploadsPathResolved,
     uploads_path_from_env: !!process.env.UPLOADS_PATH,
     backups_path: backupsPathResolved,
@@ -261,7 +262,9 @@ class DatabaseWrapper {
   /** sql.js: a periodic forced save as a backstop to the 100 ms debounce. better-sqlite3: nothing to do. */
   startPeriodicSave(intervalMs = 30_000) {
     if (this.native) {
-      // Keep the main file complete on its own (the WAL folded in every minute)
+      // Keep the main file complete on its own (the WAL folded in every minute;
+      // under Litestream it checkpoints itself)
+      if (process.env.LITESTREAM_ACTIVE) return;
       setInterval(() => { try { this.native.pragma('wal_checkpoint(PASSIVE)'); } catch {} }, 60_000).unref();
       return;
     }
@@ -275,6 +278,12 @@ class DatabaseWrapper {
     if (this.native) {
       // Fold the WAL in and drop it: the file left behind is complete on its
       // own, so any engine (or an older deploy on sql.js) reads it whole
+      // — except under Litestream, which owns the WAL (it must stay in WAL
+      // mode and decides when to checkpoint): then only a gentle checkpoint
+      if (process.env.LITESTREAM_ACTIVE) {
+        try { this.native.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+        return true;
+      }
       try { this.native.pragma('wal_checkpoint(TRUNCATE)'); this.native.pragma('journal_mode = DELETE'); return true; } catch { return false; }
     }
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
