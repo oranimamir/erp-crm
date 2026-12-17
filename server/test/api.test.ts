@@ -1,0 +1,120 @@
+// End-to-end checks of the server over HTTP, once per database engine.
+// Run: npm test (from server/)
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import { startServer, stopServer, TestServer } from './harness.js';
+
+const year = new Date().getFullYear();
+
+for (const engine of ['native', 'sqljs'] as const) {
+  describe(`API (${engine === 'native' ? 'better-sqlite3' : 'sql.js'})`, () => {
+    let s: TestServer;
+    before(async () => { s = await startServer(engine); });
+    after(async () => { if (s) await stopServer(s); });
+
+    test('engine in use', async () => {
+      const info = await s.json('/api/health/storage');
+      assert.equal(info.db_engine, engine === 'native' ? 'better-sqlite3' : 'sql.js');
+    });
+
+    test('ping answers without a session', async () => {
+      const r = await fetch(s.url + '/api/ping');
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), { ok: true });
+    });
+
+    test('no session → 401; a change without X-Requested-With → 403', async () => {
+      assert.equal((await fetch(s.url + '/api/customers')).status, 401);
+      const r = await s.send('POST', '/api/customers', { name: 'X' }, { 'X-Requested-With': '' });
+      assert.equal(r.status, 403);
+    });
+
+    test('customers: create, update keeps fields left out, blank clears, delete', async () => {
+      let r = await s.send('POST', '/api/customers', { name: 'Acme', email: 'a@acme.test', phone: '123' });
+      assert.equal(r.status, 201);
+      const c = await r.json();
+      r = await s.send('PUT', `/api/customers/${c.id}`, { name: 'Acme NV', phone: '' });
+      const u = await r.json();
+      assert.equal(u.name, 'Acme NV');
+      assert.equal(u.email, 'a@acme.test');   // left out → kept
+      assert.equal(u.phone, null);            // sent blank → cleared
+      assert.equal((await s.send('DELETE', `/api/customers/${c.id}`)).status, 200);
+      assert.equal((await s.send('DELETE', `/api/customers/${c.id}`)).status, 404);
+    });
+
+    test('an object where a value belongs → 400, not a crash', async () => {
+      const r = await s.send('POST', '/api/customers', { name: 'Bad', email: { a: 1 } });
+      assert.equal(r.status, 400);
+      assert.equal((await fetch(s.url + '/api/ping')).status, 200);
+    });
+
+    test('operations: automatic number, taken number → 409 with the next free one', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Op Client' })).json();
+      const next = await s.json('/api/operations/next-number?entity=BE');
+      assert.match(JSON.stringify(next), new RegExp(`SOBE${year}`));
+      let r = await s.send('POST', '/api/operations', { entity: 'BE', operation_number: '', category: 'blending', customer_id: c.id });
+      assert.equal(r.status, 201);
+      const op = await r.json();
+      assert.match(op.operation_number, new RegExp(`^SOBE${year}0*1$`));
+      r = await s.send('POST', '/api/operations', { entity: 'BE', operation_number: op.operation_number, category: 'trading', customer_id: c.id });
+      assert.equal(r.status, 409);
+      const body = await r.json();
+      assert.ok(body.suggested && body.suggested !== op.operation_number);
+      r = await s.send('POST', '/api/operations', { entity: 'BE', operation_number: '', customer_id: c.id });
+      assert.equal(r.status, 400); // category required
+    });
+
+    test('technology operation: expenses, draft invoice, reconciliation Excel + ZIP', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Tech Client' })).json();
+      let r = await s.send('POST', '/api/technology-operations', { entity: 'BE', to_number: '', customer_id: c.id, title: 'Pilot' });
+      assert.ok(r.ok, await r.clone().text());
+      const to = await r.json();
+      for (const e of [
+        { expense_date: `${year}-09-11`, supplier_name: 'City', reference: '156', net_amount: 30, total_amount: 30, currency: 'EUR', expense_category: 'Expenses and admin' },
+        { expense_date: `${year}-10-31`, supplier_name: 'Freight Co', reference: 'F-1', net_amount: 3740.8, total_amount: 3740.8, currency: 'EUR', expense_category: 'Logistics' },
+      ]) assert.ok((await s.send('POST', `/api/technology-operations/${to.id}/expenses`, e)).ok);
+      const detail = await s.json(`/api/technology-operations/${to.id}`);
+      const ids = detail.expenses.map((e: any) => e.id);
+      assert.equal(ids.length, 2);
+      const prep = await s.json(`/api/invoice-documents/prepare?to_id=${to.id}&expense_ids=${ids.join(',')}`);
+      r = await s.send('POST', '/api/invoice-documents', { to_id: to.id, status: 'draft', expense_ids: ids, data: prep.draft });
+      assert.ok(r.ok, await r.clone().text());
+      const inv = await r.json();
+      assert.match(inv.invoice_number, new RegExp(`^TIBE${year}`));
+
+      r = await s.get(`/api/technology-operations/${to.id}/invoices/doc/${inv.id}/reco`);
+      assert.equal(r.status, 200);
+      const xlsx = Buffer.from(await r.arrayBuffer());
+      assert.equal(xlsx.subarray(0, 2).toString(), 'PK');
+
+      r = await s.get(`/api/technology-operations/${to.id}/invoices/doc/${inv.id}/zip`);
+      assert.equal(r.status, 200);
+      const zip = await JSZip.loadAsync(Buffer.from(await r.arrayBuffer()));
+      const names = Object.keys(zip.files);
+      assert.ok(names.includes(`Reco_${inv.invoice_number}.xlsx`), names.join(', '));
+      assert.ok(names.includes(`${inv.invoice_number}-DRAFT.pdf`), names.join(', '));
+      assert.ok(names.includes('MISSING FILES.txt'));
+    });
+
+    test('a write survives a hard kill (no clean shutdown)', async () => {
+      const r = await s.send('POST', '/api/customers', { name: 'Survivor' });
+      assert.equal(r.status, 201);
+      // sql.js writes the file ~100 ms after a change; better-sqlite3 at commit
+      if (engine === 'sqljs') await new Promise(res => setTimeout(res, 600));
+      await s.kill('SIGKILL');
+      await s.start();
+      const list = await s.json('/api/customers?search=Survivor');
+      assert.equal(list.data.length, 1);
+    });
+
+    test('every list page answers without a server error', async () => {
+      for (const p of ['/api/customers', '/api/suppliers', '/api/invoices', '/api/orders', '/api/operations',
+        '/api/non-commercial-operations', '/api/technology-operations', '/api/purchase-operations',
+        '/api/dashboard/stats', '/api/demo-expenses/invoices', '/api/archive', '/api/products', '/api/invoices/register']) {
+        const r = await s.get(p);
+        assert.ok(r.status < 500, `${p} → ${r.status}`);
+      }
+    });
+  });
+}

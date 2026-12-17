@@ -145,9 +145,7 @@ export function createBackupArchive(output: NodeJS.WritableStream): Promise<void
 
     archive.pipe(output);
 
-    if (fs.existsSync(dbPath)) {
-      archive.file(dbPath, { name: 'erp.db' });
-    }
+    archive.append(db.exportBuffer(), { name: 'erp.db' });
 
     if (fs.existsSync(uploadsBase)) {
       archive.directory(uploadsBase, 'uploads');
@@ -527,8 +525,7 @@ export async function writeBackupPart(part: BackupPart, stamp: string): Promise<
   const filePath = path.join(backupsDir, `email-${part}-${stamp}.zip`);
   return [await writeZip(filePath, archive => {
     if (part === 'database') {
-      try { (db as any).saveToDisk?.(); } catch { /* the file on disk is still the last save */ }
-      if (fs.existsSync(dbPath)) archive.file(dbPath, { name: 'erp.db' });
+      archive.append(db.exportBuffer(), { name: 'erp.db' });
     } else if (part === 'documents') {
       if (fs.existsSync(uploadsBase)) archive.directory(uploadsBase, 'uploads');
     } else {
@@ -568,8 +565,7 @@ export async function createCustomArchive(output: NodeJS.WritableStream, picks: 
   for (const { part, files } of picks) {
    try {
     if (part === 'database') {
-      try { (db as any).saveToDisk?.(); } catch { /* the file on disk is still the last save */ }
-      if (fs.existsSync(dbPath)) archive.file(dbPath, { name: 'Database/erp.db' });
+      archive.append(db.exportBuffer(), { name: 'Database/erp.db' });
     } else if (part === 'documents') {
       if (fs.existsSync(uploadsBase)) archive.directory(uploadsBase, 'All uploaded documents');
     } else if (part === 'invoices') {

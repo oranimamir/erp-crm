@@ -104,12 +104,13 @@ function diskBreakdown(info: ReturnType<typeof getStorageInfo>) {
   const items: Array<{ label: string; bytes: number; files: number; hint?: string }> = [];
 
   const dbSize = sizeOf(dbFile, new Set());
+  for (const extra of [dbFile + '-wal', dbFile + '-shm']) { const x = sizeOf(extra, new Set()); dbSize.bytes += x.bytes; }
   let pdfBytes = 0;
   try { pdfBytes = Number((db.prepare('SELECT COALESCE(SUM(LENGTH(embedded_pdf)), 0) AS b FROM demo_invoices WHERE embedded_pdf IS NOT NULL').get() as any)?.b || 0); } catch { /* no table */ }
   items.push({ label: 'Database', ...dbSize,
     hint: pdfBytes ? `about ${(pdfBytes / 1048576).toFixed(0)} MB of it is supplier invoice PDFs stored inside the database` : undefined });
 
-  const nestedSkip = new Set([dbFile, uploads, backups]);
+  const nestedSkip = new Set([dbFile, dbFile + '-wal', dbFile + '-shm', uploads, backups]);
   const copies = sizeOf(dataDir, nestedSkip);
   if (copies.files) items.push({ label: 'Database safety copies', ...copies, hint: 'Earlier copies of the database kept in case the main file is damaged (how many: Railway variable DB_BACKUP_RETENTION, default 1)' });
 

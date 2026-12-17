@@ -1,5 +1,5 @@
 # ERP-CRM
-React + TS + Vite client / Node + Express + TS server. sql.js (SQLite in-memory + file persist). JWT auth.
+React + TS + Vite client / Node + Express + TS server. SQLite via better-sqlite3 (sql.js fallback). JWT auth.
 
 ## Structure
 - `server/src/` — index.ts, database.ts, routes/, middleware/, lib/, types/
@@ -12,9 +12,10 @@ React + TS + Vite client / Node + Express + TS server. sql.js (SQLite in-memory 
 - Dev client: `npm run dev:client` (vite)
 - Build: `npm run build` (client vite build + server install)
 - Start: `npm run start`
+- Tests: `cd server && npm test` (node:test via tsx, ~10 s): `test/api.test.ts` starts the real server on a throw-away database (`test/harness.ts`: first start, then a session row added for user 1) and checks it over HTTP — auth / 403 / 400, customers, operation numbers, technology invoice Reco + ZIP, a write surviving `kill -9`, list pages — once per engine; `test/db-*.test.ts` check the wrapper (binding, NULL padding, transactions, foreign keys, export). Run them before pushing a change to the database layer
 
 ## Key Modules
-- `server/src/database.ts` — sql.js wrapper; `db.prepare(...).run/get/all()` (better-sqlite3-like API)
+- `server/src/database.ts` — `db.prepare(...).run/get/all()`, `db.exec`, `db.transaction` over **better-sqlite3** (a real SQLite file in WAL mode, `synchronous = FULL`: every commit is on disk at once — a crash or `kill -9` loses nothing; statements cached; `db.engine`, shown as `db_engine` on `/api/health/storage`). It is an `optionalDependencies` entry: if the native module can't be installed / loaded (or `DB_ENGINE=sqljs`) the old **sql.js** engine runs instead (whole DB in memory, file rewritten 100 ms after a change). The wrapper keeps sql.js's habits: true/false → 1/0, undefined → NULL, missing placeholder values → NULL (logged once per query), `get` on an INSERT runs it, an object → the "tried to bind a value of an unknown type" error (→ 400; sql.js throws it as a bare string). `saveToDisk()` = a WAL checkpoint (sql.js: write the file); checkpoint every minute; shutdown (`flushSync`) folds the WAL in and returns to a single file (so an older sql.js deploy reads it whole); sql.js opening a WAL file keeps a non-empty `-wal` aside and resets the header. Startup backup = `VACUUM INTO` (`erp_backup_<ts>.db`); backups / downloads take the database from `db.exportBuffer()` (consistent snapshot), never the raw file. SQL must use single-quoted string literals (better-sqlite3 rejects "double-quoted" strings)
 - `server/src/lib/fx.ts` — FX rates, in-memory cache per process: Frankfurter (api.frankfurter.app, then api.frankfurter.dev/v1), then open.er-api.com (latest); `getEurRateOrNull` returns null when no rate can be had (use it for anything stored — never a made-up 1.0); `getEurRate` (older callers) still returns 1.0 then, which they must treat as "unknown"
 - `client/src/lib/api.ts` — axios, base `/api`
 - `client/src/lib/dates.ts` — `formatDate()` returns DD/MM/YYYY (EU format)

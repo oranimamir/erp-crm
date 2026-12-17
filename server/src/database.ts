@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { createRequire } from 'module';
 import { normalizeLayout } from './lib/invoiceLayout.js';
 import { layoutSeedFor } from './lib/invoiceLayoutSeeds.js';
 
@@ -60,6 +61,7 @@ export function getStorageInfo() {
     db_file_exists: dbExists,
     db_file_size: dbStat?.size ?? 0,
     db_file_modified: dbStat?.mtime?.toISOString() ?? null,
+    db_engine: db.engine,
     uploads_path: uploadsPathResolved,
     uploads_path_from_env: !!process.env.UPLOADS_PATH,
     backups_path: backupsPathResolved,
@@ -68,32 +70,142 @@ export function getStorageInfo() {
   };
 }
 
-// Wrapper to provide better-sqlite3-like API over sql.js
+// ── Database engine ─────────────────────────────────────────────────────────
+// better-sqlite3 (a real SQLite file, WAL journal): every write is on disk the
+// moment it is committed — nothing waits for a save, a crash loses nothing.
+// sql.js (the whole database in memory, written out as one file ~100 ms after a
+// change) is the fallback, used only when the native module can't be loaded
+// (it is an optional dependency, so a failed native install never breaks the build).
+// Both sit behind the same better-sqlite3-like API: db.prepare(sql).run/get/all,
+// db.exec, db.transaction. `DB_ENGINE=sqljs` forces the fallback.
+
+const require = createRequire(import.meta.url);
+
+/** sql.js's message for a value SQLite can't store — index.ts turns it into a 400. */
+const UNBINDABLE = 'tried to bind a value of an unknown type';
+
+/** What sql.js accepted, made acceptable to better-sqlite3 (true → 1, undefined → NULL…). */
+function bindable(v: any): any {
+  if (v === undefined || v === null) return null;
+  const t = typeof v;
+  if (t === 'number' || t === 'string' || t === 'bigint') return v;
+  if (t === 'boolean') return v ? 1 : 0;
+  if (Buffer.isBuffer(v)) return v;
+  if (v instanceof Uint8Array) return Buffer.from(v.buffer, v.byteOffset, v.byteLength);
+  throw new Error(UNBINDABLE);
+}
+
+function quarantine(file: string) {
+  const stamp = Date.now();
+  for (const f of [file, file + '-wal', file + '-shm']) {
+    try { if (fs.existsSync(f)) fs.renameSync(f, f + '.unreadable.' + stamp); } catch { /* left in place */ }
+  }
+  return file + '.unreadable.' + stamp;
+}
+
 class DatabaseWrapper {
-  private sqlDb!: any;
+  private sqlDb!: any;            // sql.js handle (fallback engine)
+  private native: any = null;     // better-sqlite3 handle
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private stmts = new Map<string, any>();
+  private paddedWarned = new Set<string>();
+
+  /** 'better-sqlite3' | 'sql.js' */
+  get engine(): string { return this.native ? 'better-sqlite3' : 'sql.js'; }
 
   async init() {
+    if (process.env.DB_ENGINE !== 'sqljs') {
+      let Better: any = null;
+      try { Better = require('better-sqlite3'); }
+      catch (err: any) { console.warn(`[db] better-sqlite3 not available (${err?.message || err}) — using sql.js`); }
+      if (Better && this.openNative(Better)) return;
+    }
+    await this.initSqlJs();
+  }
+
+  /** The backup files next to the database, newest first. */
+  private backupFiles(): string[] {
+    try {
+      const dir = path.dirname(dbPath);
+      const base = path.basename(dbPath, '.db');
+      return fs.readdirSync(dir)
+        .filter((f: string) => f.startsWith(base + '_backup_') && f.endsWith('.db'))
+        .sort().reverse().map(f => path.join(dir, f));
+    } catch { return []; }
+  }
+
+  private openNative(Better: any): boolean {
+    const tryOpen = (file: string): any => {
+      const h = new Better(file);
+      try {
+        const status = h.pragma('integrity_check', { simple: true });
+        if (status !== 'ok') throw new Error(`integrity check: ${status}`);
+        return h;
+      } catch (e) { try { h.close(); } catch {} throw e; }
+    };
+    try {
+      if (fs.existsSync(dbPath)) {
+        try {
+          this.native = tryOpen(dbPath);
+          console.log(`[db] Loaded database from ${dbPath} (better-sqlite3)`);
+        } catch (err: any) {
+          console.error(`[db] Failed to load ${dbPath}: ${err?.message || err}`);
+          for (const b of this.backupFiles()) {
+            try { tryOpen(b).close(); } catch (e: any) { console.error(`[db] Failed to load ${b}: ${e?.message || e}`); continue; }
+            console.warn('═══════════════════════════════════════════════════════════════════');
+            console.warn(`[db] ⚠️  MAIN DB UNREADABLE — restored from backup: ${b}`);
+            console.warn(`[db] ⚠️  Any data added since that backup was taken is NOT in the restored DB.`);
+            console.warn(`[db] ⚠️  Preserved the unreadable file at ${quarantine(dbPath)} for inspection.`);
+            console.warn('═══════════════════════════════════════════════════════════════════');
+            fs.copyFileSync(b, dbPath);
+            this.native = tryOpen(dbPath);
+            break;
+          }
+          if (!this.native) {
+            console.warn('[db] No valid database found — starting with empty database');
+            quarantine(dbPath);
+          }
+        }
+      }
+      if (!this.native) this.native = new Better(dbPath);
+      this.native.pragma('journal_mode = WAL');
+      this.native.pragma('synchronous = FULL');
+      this.native.pragma('busy_timeout = 5000');
+      this.native.pragma('foreign_keys = ON');
+      return true;
+    } catch (err: any) {
+      console.error(`[db] better-sqlite3 could not open the database (${err?.message || err}) — using sql.js`);
+      try { this.native?.close(); } catch {}
+      this.native = null;
+      return false;
+    }
+  }
+
+  private async initSqlJs() {
     const SQL = await initSqlJs();
 
     // Try loading main DB, then backups, then start fresh
     const candidates: string[] = [];
     if (fs.existsSync(dbPath)) candidates.push(dbPath);
-    // Find backup files sorted newest-first
-    try {
-      const dir = path.dirname(dbPath);
-      const base = path.basename(dbPath, '.db');
-      const backups = fs.readdirSync(dir)
-        .filter((f: string) => f.startsWith(base + '_backup_') && f.endsWith('.db'))
-        .sort()
-        .reverse();
-      for (const b of backups) candidates.push(path.join(dir, b));
-    } catch {}
+    candidates.push(...this.backupFiles());
+
+    // A WAL left by better-sqlite3 can't be read by sql.js — and a WAL left
+    // next to a file sql.js rewrote would be replayed onto it later. Its
+    // content is kept aside (it is normally empty: the WAL is checkpointed
+    // every minute and on shutdown), and the file is switched back to the
+    // classic journal so either engine can open it.
+    const wal = dbPath + '-wal';
+    if (fs.existsSync(wal)) {
+      const size = fs.statSync(wal).size;
+      if (size > 0) console.warn(`[db] ⚠️  ${size} bytes of recent changes in ${wal} can't be read by sql.js — kept at ${quarantine(wal)}`);
+      for (const f of [wal, dbPath + '-shm']) { try { fs.unlinkSync(f); } catch {} }
+    }
 
     let loaded = false;
     for (const candidate of candidates) {
       try {
         const buffer = fs.readFileSync(candidate);
+        if (buffer.length > 19 && buffer[18] === 2) { buffer[18] = 1; buffer[19] = 1; } // WAL → rollback journal
         const testDb = new SQL.Database(buffer);
         // Integrity check — will throw if corrupted
         const result = testDb.exec('PRAGMA integrity_check');
@@ -106,26 +218,14 @@ class DatabaseWrapper {
         this.sqlDb = testDb;
         loaded = true;
         if (candidate !== dbPath) {
-          // Restoring from a backup means the main DB was unreadable. Move the bad
-          // main file aside (don't delete it) so it can be inspected later — and
-          // surface a loud warning that data may have been rolled back.
           console.warn('═══════════════════════════════════════════════════════════════════');
           console.warn(`[db] ⚠️  MAIN DB UNREADABLE — restored from backup: ${candidate}`);
           console.warn(`[db] ⚠️  Any data added since that backup was taken is NOT in the restored DB.`);
-          try {
-            if (fs.existsSync(dbPath)) {
-              const quarantinePath = dbPath + '.unreadable.' + Date.now();
-              fs.renameSync(dbPath, quarantinePath);
-              console.warn(`[db] ⚠️  Preserved the unreadable file at ${quarantinePath} for inspection.`);
-            }
-          } catch (e: any) {
-            console.warn(`[db] ⚠️  Could not preserve the unreadable file: ${e?.message ?? e}`);
-          }
+          if (fs.existsSync(dbPath)) console.warn(`[db] ⚠️  Preserved the unreadable file at ${quarantine(dbPath)} for inspection.`);
           console.warn('═══════════════════════════════════════════════════════════════════');
-          // Save restored DB as the main file
           this.saveToDisk();
         }
-        console.log(`[db] Loaded database from ${candidate}`);
+        console.log(`[db] Loaded database from ${candidate} (sql.js)`);
         break;
       } catch (err: any) {
         console.error(`[db] Failed to load ${candidate}: ${err.message}`);
@@ -141,34 +241,52 @@ class DatabaseWrapper {
   }
 
   /**
-   * `foreign_keys` is a per-connection setting, and sql.js's `export()` closes
-   * and reopens the underlying handle — which silently resets it to OFF. Since
-   * every write schedules a save, the pragma has to be re-asserted after each
-   * export or no ON DELETE CASCADE / SET NULL in the schema ever fires.
+   * sql.js only: `foreign_keys` is a per-connection setting, and `export()`
+   * closes and reopens the handle — which resets it to OFF — so it is
+   * re-asserted after each export.
    */
   private enableForeignKeys() {
+    if (this.native) return;
     try { this.sqlDb.run('PRAGMA foreign_keys = ON;'); } catch { /* handle not ready */ }
   }
 
   private scheduleSave() {
-    if (this.saveTimer) return;
+    if (this.native || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveToDisk();
       this.saveTimer = null;
     }, 100);
   }
 
-  /** Start a periodic forced save as a defense-in-depth backstop to the 100ms debounce. */
+  /** sql.js: a periodic forced save as a backstop to the 100 ms debounce. better-sqlite3: nothing to do. */
   startPeriodicSave(intervalMs = 30_000) {
+    if (this.native) {
+      // Keep the main file complete on its own (the WAL folded in every minute)
+      setInterval(() => { try { this.native.pragma('wal_checkpoint(PASSIVE)'); } catch {} }, 60_000).unref();
+      return;
+    }
     setInterval(() => {
       try { this.saveToDisk(); } catch { /* errors already logged by saveToDisk */ }
     }, intervalMs).unref();
   }
 
-  /** Synchronous save for shutdown handlers. */
+  /** Shutdown only: sql.js writes the file; better-sqlite3 folds the WAL into the main file. */
   flushSync(): boolean {
+    if (this.native) {
+      // Fold the WAL in and drop it: the file left behind is complete on its
+      // own, so any engine (or an older deploy on sql.js) reads it whole
+      try { this.native.pragma('wal_checkpoint(TRUNCATE)'); this.native.pragma('journal_mode = DELETE'); return true; } catch { return false; }
+    }
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     return this.saveToDisk();
+  }
+
+  /** A consistent copy of the whole database as one SQLite file (backups / downloads). */
+  exportBuffer(): Buffer {
+    if (this.native) return this.native.serialize();
+    const data = this.sqlDb.export();
+    this.enableForeignKeys();
+    return Buffer.from(data);
   }
 
   /** Clean up old backups and temp files to free disk space.
@@ -179,7 +297,6 @@ class DatabaseWrapper {
   cleanupDiskSpace() {
     try {
       const dir = path.dirname(dbPath);
-      const base = path.basename(dbPath, '.db');
       // Remove temp files from interrupted saves
       try { fs.unlinkSync(dbPath + '.tmp'); } catch {}
       // Remove any quarantined-corrupt files older than 1 day
@@ -197,12 +314,8 @@ class DatabaseWrapper {
       // Keep only the most recent backup. Even one backup doubles the DB
       // footprint on disk; if the volume is small, more is hostile.
       const KEEP = Number(process.env.DB_BACKUP_RETENTION) > 0 ? Number(process.env.DB_BACKUP_RETENTION) : 1;
-      const backups = fs.readdirSync(dir)
-        .filter((f: string) => f.startsWith(base + '_backup_') && f.endsWith('.db'))
-        .sort()
-        .reverse();
-      for (const old of backups.slice(KEEP)) {
-        try { fs.unlinkSync(path.join(dir, old)); console.log(`[db] Deleted old backup: ${old}`); } catch {}
+      for (const old of this.backupFiles().slice(KEEP)) {
+        try { fs.unlinkSync(old); console.log(`[db] Deleted old backup: ${path.basename(old)}`); } catch {}
       }
     } catch {}
   }
@@ -227,11 +340,18 @@ class DatabaseWrapper {
     return removed;
   }
 
+  /**
+   * sql.js: writes the in-memory database to the file (atomic rename).
+   * better-sqlite3: every commit is already on disk; this only folds the WAL
+   * into the main file (cheap, never blocks writers).
+   */
   saveToDisk(): boolean {
+    if (this.native) {
+      try { this.native.pragma('wal_checkpoint(PASSIVE)'); } catch { /* busy — the WAL holds it, safely */ }
+      return true;
+    }
     try {
-      const data = this.sqlDb.export();
-      this.enableForeignKeys(); // export() reopened the handle
-      const buffer = Buffer.from(data);
+      const buffer = this.exportBuffer();
       // Write to temp file first, then rename — atomic swap prevents corruption on ENOSPC
       const tmpPath = dbPath + '.tmp';
       fs.writeFileSync(tmpPath, buffer);
@@ -239,17 +359,13 @@ class DatabaseWrapper {
       return true;
     } catch (err: any) {
       console.error(`[db] Save to disk failed (${err.code || err.message})`);
-      // Clean up partial temp file if it exists
       try { fs.unlinkSync(dbPath + '.tmp'); } catch {}
       if (err.code === 'ENOSPC') {
         // Aggressive: nuke ALL backups + tmp files + quarantined files, then retry.
-        // We'd rather have no rollback option than silently lose every write.
         const removed = this.purgeAllBackups();
         console.warn(`[db] Disk full — purged ${removed} backup/temp file(s) and retrying save...`);
         try {
-          const data = this.sqlDb.export();
-      this.enableForeignKeys(); // export() reopened the handle
-          const buffer = Buffer.from(data);
+          const buffer = this.exportBuffer();
           const tmpPath = dbPath + '.tmp';
           fs.writeFileSync(tmpPath, buffer);
           fs.renameSync(tmpPath, dbPath);
@@ -274,12 +390,8 @@ class DatabaseWrapper {
       // Clean up old backup files first — keep only the most recent
       this.cleanupDiskSpace();
 
-      // Refuse to create a new backup if it would push the volume to ENOSPC.
-      // statfs gives us actual free bytes on the volume; if it's not available,
-      // fall back to attempting the backup (worst case we just log a failure).
-      const dbSize = fs.statSync(dbPath).size;
+      const dbSize = fs.statSync(dbPath).size + (fs.existsSync(dbPath + '-wal') ? fs.statSync(dbPath + '-wal').size : 0);
       try {
-        // Node's fs.statfsSync (added in v18.15) — available on Railway's Node 20.
         const statfs = (fs as any).statfsSync?.(path.dirname(dbPath));
         if (statfs) {
           const freeBytes = statfs.bavail * statfs.bsize;
@@ -288,41 +400,88 @@ class DatabaseWrapper {
             return;
           }
         }
-      } catch { /* statfs not available; proceed and let copyFileSync error if it must */ }
+      } catch { /* statfs not available; proceed */ }
 
       const backupPath = dbPath.replace(/\.db$/, '') + '_backup_' + Date.now() + '.db';
-      fs.copyFileSync(dbPath, backupPath);
+      if (this.native) {
+        // A consistent copy that includes what is still in the WAL
+        this.native.prepare('VACUUM INTO ?').run(backupPath);
+      } else {
+        fs.copyFileSync(dbPath, backupPath);
+      }
       console.log(`[db] Backup created: ${backupPath}`);
     } catch (err: any) {
       console.error(`[db] Backup failed (${err.code || err.message}) — continuing without backup`);
-      // Clean up any partial backup file from a half-written copyFileSync
-      try {
-        const dir = path.dirname(dbPath);
-        const base = path.basename(dbPath, '.db');
-        for (const f of fs.readdirSync(dir)) {
-          if (f.startsWith(base + '_backup_') && f.endsWith('.db')) {
-            const full = path.join(dir, f);
-            const stat = fs.statSync(full);
-            // A backup smaller than 1 KB is almost certainly a failed write
-            if (stat.size < 1024) {
-              try { fs.unlinkSync(full); console.log(`[db] Removed partial backup file: ${f}`); } catch {}
-            }
-          }
-        }
-      } catch {}
+      for (const f of this.backupFiles()) {
+        try { if (fs.statSync(f).size < 1024) { fs.unlinkSync(f); console.log(`[db] Removed partial backup file: ${path.basename(f)}`); } } catch {}
+      }
     }
   }
 
-  /** Run raw SQL. Pass skipSave=true during migrations to avoid persisting intermediate states. */
+  /** Run raw SQL (several statements allowed). skipSave only matters for sql.js. */
   exec(sql: string, skipSave = false) {
+    if (this.native) { this.native.exec(sql); return; }
     this.sqlDb.run(sql);
     if (!skipSave) this.scheduleSave();
   }
 
-  prepare(sql: string) {
-    const sqlDb = this.sqlDb;
-    const self = this;
+  /** A cached better-sqlite3 statement for this SQL. */
+  private stmt(sql: string): any {
+    let s = this.stmts.get(sql);
+    if (!s) {
+      s = this.native.prepare(sql);
+      if (this.stmts.size > 1000) this.stmts.clear();
+      this.stmts.set(sql, s);
+    }
+    return s;
+  }
 
+  /**
+   * Calls a better-sqlite3 statement the way sql.js would have taken it: the
+   * values made bindable, and placeholders left without a value bound as NULL
+   * (sql.js did that silently; better-sqlite3 refuses — logged once per query
+   * so the caller can be fixed).
+   */
+  private call(sql: string, method: 'run' | 'get' | 'all', params: any[]): any {
+    let s: any;
+    try { s = this.stmt(sql); }
+    catch (err: any) {
+      // sql.js ran only the first of several statements in one prepare; run them all
+      if (/more than one statement/.test(err?.message || '') && method === 'run' && !params.length) {
+        this.native.exec(sql);
+        return { lastInsertRowid: 0, changes: 0 };
+      }
+      throw err;
+    }
+    let values = params.map(bindable);
+    // get / all on a statement that returns nothing (INSERT …): sql.js ran it and returned nothing
+    if (method !== 'run' && !s.reader) { s.run(...values); return method === 'get' ? undefined : []; }
+    for (let pad = 0; ; pad++) {
+      try {
+        const r = s[method](...values);
+        if (method === 'run') return { lastInsertRowid: Number(r.lastInsertRowid), changes: r.changes };
+        return r;
+      } catch (err: any) {
+        if (pad < 100 && /Too few parameter values/.test(err?.message || '')) {
+          if (!this.paddedWarned.has(sql)) { this.paddedWarned.add(sql); console.warn(`[db] Query given fewer values than placeholders (missing = NULL): ${sql.replace(/\s+/g, ' ').slice(0, 160)}`); }
+          values = [...values, null];
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  prepare(sql: string) {
+    const self = this;
+    if (this.native) {
+      return {
+        run: (...params: any[]) => self.call(sql, 'run', params),
+        get: (...params: any[]) => self.call(sql, 'get', params),
+        all: (...params: any[]) => self.call(sql, 'all', params) as any[],
+      };
+    }
+    const sqlDb = this.sqlDb;
     return {
       run(...params: any[]) {
         sqlDb.run(sql, params);
@@ -359,11 +518,16 @@ class DatabaseWrapper {
   }
 
   pragma(directive: string) {
+    if (this.native) { this.native.exec(`PRAGMA ${directive};`); return; }
     this.sqlDb.run(`PRAGMA ${directive};`);
   }
 
   transaction<T>(fn: () => T): () => T {
     const self = this;
+    if (this.native) {
+      // better-sqlite3's own: commit on return, roll back on throw, nested = savepoint
+      return () => self.native.transaction(fn)();
+    }
     return () => {
       self.sqlDb.run('BEGIN TRANSACTION');
       try {

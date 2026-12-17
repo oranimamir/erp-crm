@@ -164,6 +164,7 @@ const apiLimiter = rateLimit({
 
 // Initialize database
 await initializeDatabase();
+db.startPeriodicSave();
 
 // Operations invoiced before estimates were derived automatically still have an
 // empty payment date; fill those in once so the cash-flow forecasts see them.
@@ -365,7 +366,8 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
   // Safe user-facing multer/upload errors
   // A field sent as an object / array where text or a number belongs — the
   // database refuses to store it; tell the caller instead of a 500
-  if (err.message?.includes('tried to bind a value of an unknown type')) {
+  // (sql.js throws a bare string, better-sqlite3 an Error — both carry this text)
+  if (String(err?.message ?? err).includes('tried to bind a value of an unknown type')) {
     res.status(400).json({ error: 'Invalid value in the request' });
     return;
   }
