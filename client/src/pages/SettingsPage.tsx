@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Settings, Lock, Monitor, Sun, Moon, Download, DatabaseBackup, Clock, HardDrive, CheckCircle, AlertTriangle, Trash2, User, Mail, Sparkles, LogOut } from 'lucide-react';
 import BackupDownloadPicker from '../components/BackupDownloadPicker';
+import BackupConnectionCheck from '../components/BackupConnectionCheck';
 import { Link, useSearchParams } from 'react-router-dom';
 import api from '../lib/api';
 import { useToast } from '../contexts/ToastContext';
@@ -583,6 +584,7 @@ export default function SettingsPage() {
                         : <>Set the Railway variables <code>LITESTREAM_BUCKET</code>, <code>LITESTREAM_ENDPOINT</code>, <code>LITESTREAM_ACCESS_KEY_ID</code> and <code>LITESTREAM_SECRET_ACCESS_KEY</code> to copy every change to cloud storage. The scheduled backups still run either way.</>}
                       {storage.db_engine && <span className="block text-gray-400 mt-0.5">Database engine: {storage.db_engine}</span>}
                     </p>
+                    {storage.continuous_backup && <BackupConnectionCheck />}
                   </div>
                 </div>
 

@@ -1,9 +1,75 @@
 import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { execFile } from 'child_process';
+import { fileURLToPath } from 'url';
 import db, { getStorageInfo } from '../database.js';
 
 const router = Router();
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
+/** The endpoint as shown to the admin: the account id hidden, the rest (jurisdiction, host) kept */
+function maskedEndpoint(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.trim());
+    const host = u.hostname.replace(/^[a-f0-9]{12,}(?=\.)/i, m => `${m.slice(0, 4)}…`);
+    return `${u.protocol}//${host}${u.pathname !== '/' ? u.pathname : ''}`;
+  } catch { return '(not a valid address)'; }
+}
+
+/** Problems visible from the settings alone (no network) */
+function endpointWarnings(raw: string | undefined): string[] {
+  const out: string[] = [];
+  if (!raw) return ['LITESTREAM_ENDPOINT is not set.'];
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { return ['LITESTREAM_ENDPOINT is not a valid https:// address.']; }
+  if (u.protocol !== 'https:') out.push('The endpoint should start with https://');
+  if (u.pathname && u.pathname !== '/') out.push(`The endpoint ends with "${u.pathname}" — remove it: it must stop at .cloudflarestorage.com (the bucket goes in LITESTREAM_BUCKET).`);
+  if (/r2\.cloudflarestorage\.com$/i.test(u.hostname) && !/\.eu\.r2\./i.test(u.hostname)) out.push('No ".eu." in the endpoint: a bucket created in the EU jurisdiction is only reachable at https://<account>.eu.r2.cloudflarestorage.com');
+  if (raw !== raw.trim()) out.push('The endpoint has a space before or after it.');
+  return out;
+}
+
+// POST /api/health/backup-check — admin: asks the bucket (via litestream) what it holds, and returns its answer
+router.post('/backup-check', (req: Request, res: Response) => {
+  if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
+  const env = process.env;
+  const settings = {
+    active: !!env.LITESTREAM_ACTIVE,
+    bucket: env.LITESTREAM_BUCKET || null,
+    path: env.LITESTREAM_PATH || 'erp-db',
+    endpoint: maskedEndpoint(env.LITESTREAM_ENDPOINT),
+    key_id_set: !!env.LITESTREAM_ACCESS_KEY_ID,
+    secret_set: !!env.LITESTREAM_SECRET_ACCESS_KEY,
+    key_id_length: (env.LITESTREAM_ACCESS_KEY_ID || '').trim().length,
+  };
+  const warnings = endpointWarnings(env.LITESTREAM_ENDPOINT);
+  if (settings.key_id_set && settings.key_id_length !== 32) warnings.push(`The Access Key ID is ${settings.key_id_length} characters long — an R2 Access Key ID has 32. Check it was copied whole (not the token value).`);
+  if (!settings.bucket) warnings.push('LITESTREAM_BUCKET is not set.');
+  if (!settings.secret_set) warnings.push('LITESTREAM_SECRET_ACCESS_KEY is not set.');
+  const bin = path.join(REPO_ROOT, 'bin', 'litestream');
+  if (!fs.existsSync(bin)) { res.json({ settings, warnings: [...warnings, 'The litestream program is missing on the server (its download failed at build) — redeploy.'], ok: false, output: '' }); return; }
+  const dbPath = env.DB_PATH || '';
+  const childEnv = { ...env, LITESTREAM_PATH: settings.path, LITESTREAM_REGION: env.LITESTREAM_REGION || 'auto' };
+  execFile(bin, ['generations', '-config', path.join(REPO_ROOT, 'litestream.yml'), dbPath], { env: childEnv, timeout: 25000, cwd: REPO_ROOT }, (err, stdout, stderr) => {
+    let output = `${stdout || ''}${stderr || ''}`.trim();
+    // never echo a key back
+    for (const k of [env.LITESTREAM_SECRET_ACCESS_KEY, env.LITESTREAM_ACCESS_KEY_ID]) if (k && k.length > 4) output = output.split(k).join('***');
+    const lines = output.split('\n').filter(l => l.trim());
+    const hasGeneration = lines.some(l => /^s3\s+[0-9a-f]{16}/i.test(l.trim()));
+    // litestream exits 0 even when the bucket refused it — the error is in the log line
+    const failed = !!err || /level=ERROR/.test(output);
+    res.json({
+      settings, warnings,
+      ok: !failed && hasGeneration,
+      empty: !failed && !hasGeneration,
+      failed,
+      output: output.slice(0, 4000) || (err ? String(err.message || err) : ''),
+    });
+  });
+});
 
 // GET /api/health/storage — admin-only diagnostic that exposes the resolved
 // persistence paths, DB file size, and key row counts. Use this in production
