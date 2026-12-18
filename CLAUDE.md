@@ -40,6 +40,7 @@ React + TS + Vite client / Node + Express + TS server. SQLite via better-sqlite3
 - Any file name taken from a request must match `^[a-zA-Z0-9._-]+$` before it is stored, served or unlinked
 - `/api/files` renders only PDF/images inline; other types download. CSP set in `index.ts` helmet — new external hosts must be added there
 - User-entered text in email HTML goes through an escape helper
+- Privacy: logs never carry a full email address (`maskEmail` in `lib/notify.ts` → a***@d***.com); personal data leaves the app only to Railway (hosting), Resend (email), Anthropic API (document reading, not used for training) and the backup bucket (Cloudflare R2, EU jurisdiction)
 - Update endpoints: a field left out keeps its stored value, a field sent blank clears it
 
 ## Speed & hardening

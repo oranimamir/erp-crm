@@ -145,13 +145,21 @@ async function _sendOtp(to: string, code: string): Promise<void> {
     html,
   });
   if (error) {
-    console.error(`[notify] OTP email to ${to} refused by Resend:`, error.name || '', error.message || error);
+    console.error(`[notify] OTP email to ${maskEmail(to)} refused by Resend:`, error.name || '', error.message || error);
     throw new Error(error.message || 'Email refused');
   }
-  console.log(`[notify] OTP email to ${to} accepted by Resend (id ${data?.id ?? '?'})`);
+  console.log(`[notify] OTP email to ${maskEmail(to)} accepted by Resend (id ${data?.id ?? '?'})`);
 }
 
 /** Fire-and-forget: logs activity and sends an email to all admin users with an email set. */
+/** a***@d***.com — logs never carry a full address (privacy). */
+export function maskEmail(addr: string): string {
+  const [u, d] = String(addr || '').trim().split('@');
+  if (!d) return '***';
+  const dot = d.lastIndexOf('.');
+  return `${u.slice(0, 1)}***@${d.slice(0, 1)}***${dot > 0 ? d.slice(dot) : ''}`;
+}
+
 export function notifyAdmin(payload: NotifyPayload): void {
   // Skip login events — only notify on actual changes
   if (payload.action === 'logged in') return;
