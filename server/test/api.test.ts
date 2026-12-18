@@ -97,6 +97,23 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.ok(names.includes('MISSING FILES.txt'));
     });
 
+    test('wire transfer: EUR wire on a USD invoice kept in EUR; correcting it redoes the EUR value', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Wire Client' })).json();
+      const inv = await (await s.send('POST', '/api/invoices', { invoice_number: `CIBE-W-${engine}`, customer_id: c.id, type: 'customer', amount: 29000, currency: 'USD', invoice_date: '2026-01-10' })).json();
+      let r = await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 26705.57, currency: 'EUR', payment_date: '2026-02-01' });
+      assert.equal(r.status, 201);
+      const wt = await r.json();
+      assert.equal(wt.currency, 'EUR');
+      assert.equal(wt.eur_amount, 26705.57);
+      r = await s.send('PUT', `/api/invoices/${inv.id}/wire-transfers/${wt.id}`, { amount: 26705.57, currency: 'EUR', transfer_date: '2026-02-03' });
+      assert.equal(r.status, 200);
+      const fixed = await r.json();
+      assert.equal(fixed.amount, 26705.57);
+      assert.equal(fixed.eur_amount, 26705.57);
+      assert.equal(fixed.transfer_date, '2026-02-03');
+      assert.equal((await s.send('PUT', `/api/invoices/${inv.id}/wire-transfers/${wt.id}`, { amount: 0 })).status, 400);
+    });
+
     test('a write survives a hard kill (no clean shutdown)', async () => {
       const r = await s.send('POST', '/api/customers', { name: 'Survivor' });
       assert.equal(r.status, 201);

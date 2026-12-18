@@ -10,7 +10,7 @@ import {
   Download, Eye, X, Plus, Receipt, ExternalLink, CheckCircle,
   AlertCircle, Loader2, Edit2, Link2, Search, Truck, Landmark,
   FileCheck2, Receipt as ReceiptIcon, Package, Library, Send, Columns2, Type,
-  CopyPlus, Unlink,
+  CopyPlus, Unlink, Pencil,
 } from 'lucide-react';
 import { formatDate, todayISO } from '../lib/dates';
 import FilePreviewModal from '../components/ui/FilePreviewModal';
@@ -26,6 +26,7 @@ import SendDocumentsModal from '../components/SendDocumentsModal';
 import Modal from '../components/ui/Modal';
 import OperationDateEdit from '../components/OperationDateEdit';
 import ProformaInvoicesCard from '../components/ProformaInvoicesCard';
+import WireEditModal, { type EditableWire } from '../components/WireEditModal';
 import OrderFormPage from './OrderFormPage';
 import InvoiceFormPage from './InvoiceFormPage';
 import { missingRequired, sortForSending, docNumber, DOC_ACCEPT } from '../lib/operationDocs';
@@ -76,6 +77,7 @@ interface WireTransfer {
   invoice_id: number;
   invoice_number: string;
   amount: number;
+  currency?: string | null;
   transfer_date: string;
   bank_reference?: string;
   fx_rate?: number;
@@ -268,6 +270,7 @@ export default function OperationDetailPage() {
     let paymentDate = wirePaymentDate;
     let scannedAmount: number | null = null;
     let scannedRef: string | null = null;
+    let scannedCurrency: string | null = null;
 
     // Auto-detect date + amount from document
     setWireUploadStatus('Reading details from document...');
@@ -287,6 +290,7 @@ export default function OperationDetailPage() {
       if (scanRes.data.bank_reference) {
         scannedRef = scanRes.data.bank_reference;
       }
+      if (scanRes.data.currency) scannedCurrency = String(scanRes.data.currency);
     } catch (err) { console.warn('wire-transfer scan failed, using current date', err); }
 
     setWireUploadStatus('Uploading & converting to EUR...');
@@ -297,6 +301,8 @@ export default function OperationDetailPage() {
       // Use the amount read from the wire transfer document, not the invoice amount —
       // a single invoice can be settled by a partial/over wire that differs from its face value.
       if (scannedAmount != null) formData.append('amount', String(scannedAmount));
+      // The currency read with it — without it a EUR wire on a USD invoice was taken as dollars
+      if (scannedAmount != null && scannedCurrency) formData.append('currency', scannedCurrency);
       const bankRef = wireBankRef || scannedRef;
       if (bankRef) formData.append('bank_reference', bankRef);
       const { data: wire } = await api.post(`/invoices/${invoiceId}/wire-transfers`, formData, {
@@ -492,6 +498,8 @@ export default function OperationDetailPage() {
       addToast('Delete failed', 'error');
     }
   }
+
+  const [editWire, setEditWire] = useState<EditableWire | null>(null);
 
   async function handleDeleteWire(invoiceId: number, transferId: number) {
     if (!confirm('Remove this wire transfer? The invoice will revert to Sent if no other wires remain.')) return;
@@ -1136,9 +1144,16 @@ export default function OperationDetailPage() {
                 <tr key={wt.id} className="hover:bg-gray-50">
                   <td className="px-5 py-2.5 font-medium text-primary-700">{wt.invoice_number}</td>
                   <td className="px-4 py-2.5 text-right font-medium text-gray-900">
-                    {wt.eur_amount
-                      ? `€${Number(wt.eur_amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                      : `$${Number(wt.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    {(() => {
+                      const cur = (wt.currency || operation.invoices.find(i => i.id === wt.invoice_id)?.currency || 'USD').toUpperCase();
+                      const fmt = (n: number) => Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                      return (
+                        <>
+                          {cur === 'EUR' ? `€${fmt(wt.amount)}` : `${fmt(wt.amount)} ${cur}`}
+                          {cur !== 'EUR' && wt.eur_amount != null && <div className="text-[11px] font-normal text-gray-500">≈ €{fmt(wt.eur_amount)}</div>}
+                        </>
+                      );
+                    })()}
                   </td>
                   <td className="px-4 py-2.5 text-gray-700">{formatDate(wt.transfer_date)}</td>
                   <td className="px-4 py-2.5 text-gray-500">{wt.bank_reference || '—'}</td>
@@ -1161,6 +1176,13 @@ export default function OperationDetailPage() {
                         </>
                       )}
                       <button
+                        onClick={() => setEditWire(wt)}
+                        className="p-0.5 text-xs text-gray-400 hover:text-primary-600"
+                        title="Correct amount / currency / date"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
                         onClick={() => handleDeleteWire(wt.invoice_id, wt.id)}
                         className="p-0.5 text-xs text-gray-400 hover:text-red-600"
                         title="Remove wire transfer"
@@ -1173,6 +1195,12 @@ export default function OperationDetailPage() {
               ))}
             </tbody>
           </table>
+          <WireEditModal
+            wire={editWire}
+            fallbackCurrency={editWire ? operation.invoices.find(i => i.id === editWire.invoice_id)?.currency : null}
+            onClose={() => setEditWire(null)}
+            onSaved={fetchOperation}
+          />
         </div>
       )}
 

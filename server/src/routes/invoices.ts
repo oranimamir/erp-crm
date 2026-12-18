@@ -701,39 +701,7 @@ router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req
   const wireCurrency = (req.body.currency ? String(req.body.currency).toUpperCase() : invoiceCurrency);
 
   try {
-    let fx_rate = 1;
-    let eur_amount = amount;
-    if (wireCurrency !== invoiceCurrency) {
-      // The wire was settled in a different currency than the invoice was issued in —
-      // convert from the currency actually transferred, not the invoice's.
-      if (wireCurrency === 'EUR') {
-        fx_rate = 1;
-        eur_amount = amount;
-      } else {
-        try {
-          fx_rate = await getEurRate(wireCurrency, payment_date);
-          eur_amount = amount * fx_rate;
-        } catch (fxErr) {
-          console.warn(`[wire-transfer] FX lookup failed for ${wireCurrency}/${payment_date}, proceeding without conversion:`, fxErr);
-        }
-      }
-    // Reuse the invoice's stored fx_rate when present so the wire's EUR value lines up
-    // with the invoice's book value. Otherwise the dashboard's Paid YTD shifts whenever
-    // FX moves between invoice_date and payment_date.
-    } else if (invoice.fx_rate != null) {
-      fx_rate = invoice.fx_rate;
-      eur_amount = amount * fx_rate;
-    } else if ((invoice.currency || 'USD').toUpperCase() === 'EUR') {
-      fx_rate = 1;
-      eur_amount = amount;
-    } else {
-      try {
-        fx_rate = await getEurRate(invoice.currency || 'USD', payment_date);
-        eur_amount = amount * fx_rate;
-      } catch (fxErr) {
-        console.warn(`[wire-transfer] FX lookup failed for ${invoice.currency}/${payment_date}, proceeding without conversion:`, fxErr);
-      }
-    }
+    const { fx_rate, eur_amount } = await wireEur(invoice, amount, wireCurrency, payment_date);
 
     const result = db.prepare(`
       INSERT INTO wire_transfers (invoice_id, amount, transfer_date, bank_reference, fx_rate, eur_amount, status, file_path, file_name, currency)
@@ -796,6 +764,48 @@ router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req
     console.error('[wire-transfer] Upload failed:', err);
     res.status(500).json({ error: err.message || 'Failed to process wire transfer' });
   }
+});
+
+/** A wire's EUR value: from the currency actually transferred; in the invoice's own
+ *  currency the invoice's stored rate is reused so Paid YTD lines up with its book value. */
+async function wireEur(invoice: any, amount: number, wireCurrency: string, date: string): Promise<{ fx_rate: number; eur_amount: number }> {
+  const invoiceCurrency = (invoice.currency || 'USD').toUpperCase();
+  if (wireCurrency === 'EUR') return { fx_rate: 1, eur_amount: amount };
+  if (wireCurrency === invoiceCurrency && invoice.fx_rate != null) return { fx_rate: invoice.fx_rate, eur_amount: amount * invoice.fx_rate };
+  try {
+    const fx_rate = await getEurRate(wireCurrency, date);
+    return { fx_rate, eur_amount: amount * fx_rate };
+  } catch (fxErr) {
+    console.warn(`[wire-transfer] FX lookup failed for ${wireCurrency}/${date}, proceeding without conversion:`, fxErr);
+    return { fx_rate: 1, eur_amount: amount };
+  }
+}
+
+/** Correct a wire's amount / currency / date / bank reference (a misread proof); EUR value redone */
+router.put('/:id/wire-transfers/:transferId', async (req: Request, res: Response) => {
+  const invoice = db.prepare('SELECT * FROM invoices WHERE id = ?').get(req.params.id) as any;
+  const wt = db.prepare('SELECT * FROM wire_transfers WHERE id = ? AND invoice_id = ?').get(req.params.transferId, req.params.id) as any;
+  if (!invoice || !wt) { res.status(404).json({ error: 'Wire transfer not found' }); return; }
+  const b = req.body || {};
+  const amount = b.amount !== undefined ? Number(b.amount) : Number(wt.amount);
+  if (!Number.isFinite(amount) || amount <= 0) { res.status(400).json({ error: 'Enter an amount above 0' }); return; }
+  const currency = b.currency !== undefined && String(b.currency).trim()
+    ? String(b.currency).trim().toUpperCase().slice(0, 3)
+    : (wt.currency || invoice.currency || 'USD').toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) { res.status(400).json({ error: 'Currency must be a 3-letter code' }); return; }
+  const date = b.transfer_date !== undefined ? String(b.transfer_date || '') : wt.transfer_date;
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) { res.status(400).json({ error: 'Date must be YYYY-MM-DD' }); return; }
+  const ref = b.bank_reference !== undefined ? (String(b.bank_reference || '').trim() || null) : wt.bank_reference;
+  const { fx_rate, eur_amount } = await wireEur(invoice, amount, currency, date || todayISO());
+  db.prepare('UPDATE wire_transfers SET amount = ?, currency = ?, transfer_date = ?, bank_reference = ?, fx_rate = ?, eur_amount = ? WHERE id = ?')
+    .run(amount, currency, date || wt.transfer_date, ref, fx_rate, eur_amount, wt.id);
+  if (date && invoice.status === 'paid') {
+    const first = db.prepare('SELECT MIN(transfer_date) d FROM wire_transfers WHERE invoice_id = ?').get(invoice.id) as any;
+    if (first?.d) db.prepare('UPDATE invoices SET payment_date = ? WHERE id = ?').run(first.d, invoice.id);
+  }
+  const balance = balancesFor([invoice]).get(Number(invoice.id)) || { paid_amount: null, outstanding: null };
+  const row = db.prepare('SELECT * FROM wire_transfers WHERE id = ?').get(wt.id) as any;
+  res.json({ ...row, invoice_amount: invoice.amount, invoice_currency: (invoice.currency || 'USD').toUpperCase(), ...balance });
 });
 
 router.delete('/:id/wire-transfers/:transferId', (req: Request, res: Response) => {

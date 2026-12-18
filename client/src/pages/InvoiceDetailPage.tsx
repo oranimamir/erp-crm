@@ -10,6 +10,7 @@ import Select from '../components/ui/Select';
 import Badge from '../components/ui/Badge';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
+import WireEditModal, { type EditableWire } from '../components/WireEditModal';
 import {
   ArrowLeft,
   FileText,
@@ -65,6 +66,7 @@ export default function InvoiceDetailPage() {
   const [wireBankRef, setWireBankRef] = useState('');
   const [wireUploading, setWireUploading] = useState(false);
   const [wireUploadStatus, setWireUploadStatus] = useState('');
+  const [editWire, setEditWire] = useState<EditableWire | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Preview modal
@@ -114,6 +116,7 @@ export default function InvoiceDetailPage() {
     let paymentDate = wirePaymentDate;
     let scannedAmount: number | null = null;
     let scannedRef: string | null = null;
+    let scannedCurrency: string | null = null;
 
     // Auto-detect amount (always) + date (unless user typed one manually) from document
     setWireUploadStatus('Reading details from document...');
@@ -133,6 +136,7 @@ export default function InvoiceDetailPage() {
       if (scanRes.data.bank_reference) {
         scannedRef = scanRes.data.bank_reference;
       }
+      if (scanRes.data.currency) scannedCurrency = String(scanRes.data.currency);
     } catch {
       // scan failed — fall back to current date value and invoice amount
     }
@@ -145,6 +149,8 @@ export default function InvoiceDetailPage() {
       // Use the amount read from the wire transfer document, not the invoice amount —
       // a single invoice can be settled by a partial/over wire that differs from its face value.
       if (scannedAmount != null) formData.append('amount', String(scannedAmount));
+      // The currency read with it — without it a EUR wire on a USD invoice was taken as dollars
+      if (scannedAmount != null && scannedCurrency) formData.append('currency', scannedCurrency);
       const bankRef = wireBankRef || scannedRef;
       if (bankRef) formData.append('bank_reference', bankRef);
       const wasPaid = invoice.status === 'paid';
@@ -537,7 +543,7 @@ export default function InvoiceDetailPage() {
                   <div className="flex items-start justify-between gap-2 mb-1">
                     <div>
                       <span className="text-sm font-medium text-gray-900">
-                        {formatAmount(wt.amount, invoice.currency)}
+                        {formatAmount(wt.amount, wt.currency || invoice.currency)}
                       </span>
                       {wt.eur_amount != null && (
                         <span className="ml-2 text-xs text-gray-500">
@@ -571,6 +577,12 @@ export default function InvoiceDetailPage() {
                       </>
                     )}
                     <button
+                      onClick={() => setEditWire({ ...wt, invoice_id: Number(id), invoice_number: invoice.invoice_number })}
+                      className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-primary-700 font-medium"
+                    >
+                      <Pencil size={12} /> Edit
+                    </button>
+                    <button
                       onClick={() => handleDeleteWire(wt.id)}
                       className="inline-flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium"
                     >
@@ -581,6 +593,7 @@ export default function InvoiceDetailPage() {
               ))}
             </div>
           )}
+          <WireEditModal wire={editWire} fallbackCurrency={invoice.currency} onClose={() => setEditWire(null)} onSaved={fetchInvoice} />
         </Card>
 
         {/* Status History Section */}
