@@ -56,7 +56,7 @@ export async function startServer(engine: 'native' | 'sqljs' = 'native'): Promis
     DB_PATH: dbFile, UPLOADS_PATH: path.join(dir, 'uploads'), BACKUPS_PATH: path.join(dir, 'backups'),
     JWT_SECRET: SECRET, PORT: String(port), NODE_ENV: 'test',
     DB_ENGINE: engine === 'sqljs' ? 'sqljs' : '',
-    ANTHROPIC_API_KEY: '', RESEND_API_KEY: '', IMAP_HOST: '',
+    ANTHROPIC_API_KEY: '', RESEND_API_KEY: '', IMAP_HOST: '', SERVICE_API_KEY: 'test-service-key',
   };
 
   const s: TestServer = {

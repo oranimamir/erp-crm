@@ -2663,6 +2663,19 @@ export async function initializeDatabase() {
   )`);
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`); } catch (_) { /* exists */ }
 
+  // Security log (lib/securityLog.ts): sign-ins, failed codes, data downloads,
+  // user / rights changes — who, what, when, from where (kept 2 years)
+  db.exec(`CREATE TABLE IF NOT EXISTS security_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    user_id INTEGER,
+    user_name TEXT,
+    event TEXT NOT NULL,
+    detail TEXT,
+    ip TEXT
+  )`);
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at)`); } catch (_) { /* exists */ }
+
   // Referential integrity is only as good as the last migration — surface any
   // violation in the logs rather than letting it rot silently as it did before.
   try {

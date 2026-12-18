@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import db from '../database.js';
 import { requestUser } from '../lib/archive.js';
 import { readCookie, SESSION_COOKIE, useSession, MAX_MS } from '../lib/sessions.js';
+import { securityLog } from '../lib/securityLog.js';
 
 // If JWT_SECRET isn't set we fall back to an ephemeral random secret for the
 // lifetime of this process — never a hardcoded constant. Production is
@@ -34,10 +35,27 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
 
+/** What the SERVICE_API_KEY (budget dashboard) may read — GET only */
+export const SERVICE_KEY_PATHS = ['/api/dashboard', '/api/analytics', '/api/demo-expenses', '/api/invoices', '/api/working-capital', '/api/operations', '/api/employee-expenses'];
+let lastServiceLog = 0;
+
 export function authenticateToken(req: Request, res: Response, next: NextFunction) {
   // Allow service-to-service calls via API key (for budget dashboard integration)
   const apiKey = req.headers['x-api-key'];
   if (SERVICE_API_KEY && typeof apiKey === 'string' && safeEqual(apiKey, SERVICE_API_KEY)) {
+    // Read-only and only the figures the budget dashboard reads — a leaked key
+    // can't change or delete anything, nor read users, backups or files
+    const path = (req.originalUrl || '').split('?')[0];
+    if (req.method !== 'GET' || !SERVICE_KEY_PATHS.some(p => path === p || path.startsWith(p + '/'))) {
+      securityLog('service_key_used', `refused: ${req.method} ${path.slice(0, 120)}`, { req, userId: 0, userName: 'Budget Dashboard' });
+      res.status(403).json({ error: 'This API key can only read the budget figures' });
+      return;
+    }
+    // One log line per hour is enough to see that (and from where) it is used
+    if (Date.now() - lastServiceLog > 3600_000) {
+      lastServiceLog = Date.now();
+      securityLog('service_key_used', `GET ${path.slice(0, 120)}`, { req, userId: 0, userName: 'Budget Dashboard' });
+    }
     req.user = { userId: 0, username: 'service', display_name: 'Budget Dashboard', role: 'admin' };
     next();
     return;

@@ -194,6 +194,15 @@ export default function BackupRecipients() {
           </label>
         </div>
 
+        <p className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+          <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+          <span>
+            Privacy: every emailed backup leaves a full copy of customer, supplier and staff data in the recipients' mailboxes, kept there for as long as the mail is.
+            The database is already backed up continuously to the EU bucket and the server keeps scheduled backups (Settings → Backup), so only send by email when you really need it — preferably only the tabs needed, to as few people as possible.
+            {!settings.enabled && ' Paused since the December 2026 privacy review.'}
+          </span>
+        </p>
+
         {!configured && (
           <p className="flex items-center gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
             <AlertTriangle size={14} className="flex-shrink-0" /> Email is not configured on the server (RESEND_API_KEY) — nothing can be sent yet.

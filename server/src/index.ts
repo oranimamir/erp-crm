@@ -4,7 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
-import { rateLimit } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import db, { initializeDatabase } from './database.js';
@@ -61,7 +61,9 @@ import { markOverdueInvoices } from './lib/overdue.js';
 import { checkEmailForStockUpdates } from './lib/email-stock.js';
 import { startBackupScheduler, buildCronExpr } from './lib/backup-scheduler.js';
 import { pruneBackups } from './lib/backup.js';
-import { startBackupEmailScheduler } from './lib/backupEmail.js';
+import { startBackupEmailScheduler, getBackupEmailSettings, saveBackupEmailSettings } from './lib/backupEmail.js';
+import { purgeOldArchive, ARCHIVE_KEEP_DAYS } from './lib/archive.js';
+import { securityLog, pruneSecurityLog } from './lib/securityLog.js';
 import { startRevenueReportScheduler } from './lib/revenueReport.js';
 import { getEurRate } from './lib/fx.js';
 
@@ -135,20 +137,49 @@ app.use(express.json({ limit: '5mb' }));
 
 // ── Rate limiters ─────────────────────────────────────────────────────────────
 
-// Strict limiter for login — 20 attempts per 15 min per IP
+// Sign-in limits are counted per person (IP + username / user id), so colleagues
+// behind the office's one IP don't lock each other out; a looser cap per IP
+// alone still stops one machine trying many accounts.
+const ipKey = (req: any) => ipKeyGenerator(String(req.ip || ''));
+const nameKey = (req: any) => {
+  const b = req.body || {};
+  const who = typeof b.username === 'string' ? `u:${b.username.trim().toLowerCase().slice(0, 80)}`
+    : (b.user_id != null ? `id:${String(b.user_id).slice(0, 20)}` : (typeof b.token === 'string' ? `t:${b.token.slice(0, 16)}` : ''));
+  return `${ipKey(req)}|${who}`;
+};
+// Login / invitation / resend — 20 per 15 min per person, 100 per IP
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
+  keyGenerator: nameKey,
   message: { error: 'Too many login attempts. Please try again in 15 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
+const authIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  keyGenerator: ipKey,
+  message: { error: 'Too many login attempts from this network. Please try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
 
-// Very strict limiter for OTP verification — 5 attempts per 10 min per IP
+// Code verification — 5 per 10 min per person (on top of the 5-per-code and
+// 10-per-30-min per-user locks in routes/auth.ts), 30 per IP
 const otpLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
+  keyGenerator: nameKey,
   message: { error: 'Too many OTP attempts. Please try again in 10 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+const otpIpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: ipKey,
+  message: { error: 'Too many OTP attempts from this network. Please try again in 10 minutes.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -232,6 +263,18 @@ try {
   } catch (err) { console.warn('[Backup] prune at startup failed:', err); }
 }
 
+// Dec 2026 privacy review: emailed backups leave full copies of the data in
+// mailboxes (and the database no longer fits an email), so the weekly email is
+// paused once; an admin can turn it back on in User Management → Backups
+try {
+  const done = db.prepare("SELECT value FROM app_settings WHERE key = 'backup_email_paused_2026_12'").get();
+  if (!done) {
+    const cur = getBackupEmailSettings();
+    if (cur.enabled) { saveBackupEmailSettings({ ...cur, enabled: false }); console.log('[BackupEmail] weekly backup email paused (privacy review) — can be turned back on in User Management → Backups'); }
+    db.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('backup_email_paused_2026_12', '1')").run();
+  }
+} catch (err) { console.warn('[BackupEmail] one-time pause failed:', err); }
+
 // The weekly backup by email — Monday 06:00 Brussels time unless an admin changed it
 try { startBackupEmailScheduler(); } catch (err) { console.warn('[BackupEmail] scheduler not started:', err); }
 
@@ -248,6 +291,27 @@ try { startRevenueReportScheduler(); } catch (err) { console.warn('[RevenueRepor
   };
   run();
   cron.schedule('5 0 * * *', run);
+}
+
+// Retention (GDPR data minimisation) — 03:20 daily and 2 minutes after startup:
+// archived (deleted / replaced) files after ${ARCHIVE_KEEP_DAYS} days, login codes
+// after a day, the security log after 2 years
+{
+  const run = () => {
+    const a = purgeOldArchive();
+    if (a.count) {
+      console.log(`[retention] removed ${a.count} archived file(s) older than ${ARCHIVE_KEEP_DAYS} days (${(a.bytes / 1048576).toFixed(1)} MB)`);
+      securityLog('archive_purged', `${a.count} archived file(s) older than ${ARCHIVE_KEEP_DAYS} days removed for good`, { userId: null, userName: 'System' });
+    }
+    try {
+      const otps = db.prepare(`DELETE FROM login_otps WHERE datetime(created_at) < datetime('now', '-1 day')`).run().changes;
+      if (otps) console.log(`[retention] removed ${otps} old login code(s)`);
+    } catch (err) { console.warn('[retention] login codes:', err); }
+    const sec = pruneSecurityLog();
+    if (sec) console.log(`[retention] removed ${sec} security log entries older than 2 years`);
+  };
+  setTimeout(run, 2 * 60 * 1000).unref();
+  cron.schedule('20 3 * * *', run, { timezone: 'Europe/Brussels' });
 }
 
 // Poll inbox for warehouse stock CSV every 15 minutes
@@ -270,11 +334,11 @@ app.get('/api/ping', (_req, res) => {
   }
 });
 
-app.use('/api/auth/login', authLimiter);
-app.use('/api/auth/verify-otp', otpLimiter);
-app.use('/api/auth/accept-invite', authLimiter);
-app.use('/api/auth/resend-otp', authLimiter);
-app.use('/api/auth/invite-info', authLimiter);
+app.use('/api/auth/login', authIpLimiter, authLimiter);
+app.use('/api/auth/verify-otp', otpIpLimiter, otpLimiter);
+app.use('/api/auth/accept-invite', authIpLimiter, authLimiter);
+app.use('/api/auth/resend-otp', authIpLimiter, authLimiter);
+app.use('/api/auth/invite-info', authIpLimiter);
 app.use('/api/auth', authRoutes);
 
 // ── Protected routes ──────────────────────────────────────────────────────────

@@ -78,7 +78,7 @@ export default function ArchivePage() {
           <Archive size={22} className="text-primary-600" /> Archive
         </h1>
         <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-          Every file deleted (or replaced by a new version) anywhere in the system lands here, with where it came from, who removed it and when.
+          Every file deleted (or replaced by a new version) anywhere in the system lands here, with where it came from, who removed it and when. Files are kept here for <strong>30 days</strong>, then removed for good.
         </p>
       </div>
 

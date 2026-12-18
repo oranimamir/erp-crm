@@ -5,6 +5,10 @@ import db from '../database.js';
 import { authenticateToken, generateToken, generateOtpChallenge, otpChallengeValid, sessionIdOf } from '../middleware/auth.js';
 import { createSession, setSessionCookie, clearSessionCookie, revokeSession, revokeUserSessions } from '../lib/sessions.js';
 import { sendOtpEmail, notifyAdmin } from '../lib/notify.js';
+import { securityLog } from '../lib/securityLog.js';
+
+/** Codes are stored as a hash, so a copy of the database (backup) holds no usable code */
+export const hashOtp = (code: string): string => 'sha256:' + crypto.createHash('sha256').update(code).digest('hex');
 
 const router = Router();
 
@@ -33,6 +37,7 @@ router.post('/login', async (req: Request, res: Response) => {
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username) as any;
   const passwordOk = bcrypt.compareSync(password, user?.password_hash || DUMMY_HASH);
   if (!user || !passwordOk) {
+    securityLog('login_failed', `wrong username or password (username "${username.slice(0, 60)}")`, { req, userId: user?.id ?? null, userName: user ? (user.display_name || user.username) : null });
     res.status(401).json({ error: 'Invalid credentials' });
     return;
   }
@@ -45,7 +50,7 @@ router.post('/login', async (req: Request, res: Response) => {
 
   const code = crypto.randomInt(100000, 1000000).toString();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-  db.prepare(`INSERT INTO login_otps (user_id, code, expires_at) VALUES (?, ?, ?)`).run(user.id, code, expiresAt);
+  db.prepare(`INSERT INTO login_otps (user_id, code, expires_at) VALUES (?, ?, ?)`).run(user.id, hashOtp(code), expiresAt);
   try {
     await sendOtpEmail(user.email, code);
   } catch (err: any) {
@@ -68,6 +73,7 @@ router.post('/verify-otp', (req: Request, res: Response) => {
   }
   if (recentWrongCodes(user_id) >= MAX_OTP_ATTEMPTS_WINDOW) {
     db.prepare('UPDATE login_otps SET used = 1 WHERE user_id = ? AND used = 0').run(user_id);
+    securityLog('code_locked', 'too many wrong login codes — code step locked for 30 minutes', { req, userId: Number(user_id) || null, userName: null });
     res.status(429).json({ error: 'Too many wrong codes. Please wait 30 minutes and sign in again.' });
     return;
   }
@@ -75,12 +81,13 @@ router.post('/verify-otp', (req: Request, res: Response) => {
   // expires_at is ISO-8601 ("…T…Z"); comparing it as a string against
   // datetime('now') ("… …") kept codes valid until midnight, so normalise it
   const otp = db.prepare(
-    `SELECT * FROM login_otps WHERE user_id = ? AND code = ? AND used = 0 AND attempts < ? AND datetime(expires_at) > datetime('now') ORDER BY created_at DESC LIMIT 1`
-  ).get(user_id, String(code), MAX_OTP_ATTEMPTS) as any;
+    `SELECT * FROM login_otps WHERE user_id = ? AND code IN (?, ?) AND used = 0 AND attempts < ? AND datetime(expires_at) > datetime('now') ORDER BY created_at DESC LIMIT 1`
+  ).get(user_id, hashOtp(String(code)), String(code), MAX_OTP_ATTEMPTS) as any; // plain = a code issued before hashing
 
   if (!otp) {
     db.prepare('UPDATE login_otps SET attempts = attempts + 1 WHERE user_id = ? AND used = 0').run(user_id);
     db.prepare('UPDATE login_otps SET used = 1 WHERE user_id = ? AND used = 0 AND attempts >= ?').run(user_id, MAX_OTP_ATTEMPTS);
+    securityLog('code_failed', 'wrong or expired login code', { req, userId: Number(user_id) || null, userName: null });
     res.status(401).json({ error: 'Invalid or expired code' });
     return;
   }
@@ -95,6 +102,7 @@ router.post('/verify-otp', (req: Request, res: Response) => {
 
   const sid = createSession(user.id, req);
   setSessionCookie(req, res, generateToken({ userId: user.id, username: user.username, display_name: user.display_name || user.username, role: user.role }, sid));
+  securityLog('login', null, { req, userId: user.id, userName: user.display_name || user.username });
   notifyAdmin({ action: 'logged in', entity: 'User', label: user.display_name || user.username, performedBy: user.display_name || user.username });
   res.json({
     user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
@@ -186,6 +194,7 @@ router.post('/accept-invite', (req: Request, res: Response) => {
   ).run(invitation.id);
 
   const newUserId = Number(result.lastInsertRowid);
+  securityLog('user_created', `accepted invitation as "${username}" (role ${invitation.role || 'user'})`, { req, userId: newUserId, userName: finalDisplayName });
   const sid = createSession(newUserId, req);
   setSessionCookie(req, res, generateToken({
     userId: newUserId,
@@ -237,7 +246,7 @@ router.post('/resend-otp', async (req: Request, res: Response) => {
 
   const code = crypto.randomInt(100000, 1000000).toString();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-  db.prepare(`INSERT INTO login_otps (user_id, code, expires_at) VALUES (?, ?, ?)`).run(user.id, code, expiresAt);
+  db.prepare(`INSERT INTO login_otps (user_id, code, expires_at) VALUES (?, ?, ?)`).run(user.id, hashOtp(code), expiresAt);
 
   try {
     await sendOtpEmail(user.email, code);
@@ -263,6 +272,7 @@ router.post('/change-password', authenticateToken, (req: Request, res: Response)
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.userId) as any;
   if (!user || !bcrypt.compareSync(current_password, user.password_hash)) {
+    securityLog('login_failed', 'wrong current password on password change', { req });
     // 400, not 401: the session is fine, and the client treats 401 as logged out
     res.status(400).json({ error: 'Current password is incorrect' });
     return;
@@ -272,6 +282,7 @@ router.post('/change-password', authenticateToken, (req: Request, res: Response)
   db.prepare(`UPDATE users SET password_hash=?, updated_at=datetime('now') WHERE id=?`).run(hash, req.user!.userId);
   // A new password ends every other signed-in browser of this user
   const ended = revokeUserSessions(req.user!.userId, (req as any).sessionId);
+  securityLog('password_changed', ended ? `other sessions ended: ${ended}` : null, { req });
   res.json({ message: ended ? `Password changed — signed out on ${ended} other browser${ended === 1 ? '' : 's'}` : 'Password changed successfully' });
 });
 
@@ -285,6 +296,7 @@ router.post('/logout', (req: Request, res: Response) => {
 /** Ends every session of the signed-in user, this one included. */
 router.post('/logout-all', authenticateToken, (req: Request, res: Response) => {
   const ended = revokeUserSessions(req.user!.userId);
+  securityLog('logout_all', `sessions ended: ${ended}`, { req });
   clearSessionCookie(req, res);
   res.json({ ok: true, ended });
 });

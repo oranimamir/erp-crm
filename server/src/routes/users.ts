@@ -6,6 +6,8 @@ import db from '../database.js';
 import { removeMutesForUser, sendTestEmail } from '../lib/notify.js';
 import { removePaymentRecipientUser } from '../lib/paymentEmail.js';
 import { liveSessionCounts, revokeUserSessions } from '../lib/sessions.js';
+import { securityLog, SECURITY_LOG_KEEP_DAYS } from '../lib/securityLog.js';
+import { maskEmail } from '../lib/notify.js';
 
 const router = Router();
 
@@ -81,12 +83,13 @@ router.post('/', requireAdmin, (req: Request, res: Response) => {
   ).run(username, password_hash, display_name || username, email || null, role || 'user');
 
   const user = db.prepare('SELECT id, username, display_name, email, role, notify_on_changes, created_at, updated_at FROM users WHERE id = ?').get(result.lastInsertRowid);
+  securityLog('user_created', `"${username}" (role ${role || 'user'})`, { req });
   res.status(201).json(user);
 });
 
 // Update user
 router.put('/:id', requireAdmin, (req: Request, res: Response) => {
-  const existing = db.prepare('SELECT id, role, display_name, email FROM users WHERE id = ?').get(req.params.id) as any;
+  const existing = db.prepare('SELECT id, username, role, display_name, email FROM users WHERE id = ?').get(req.params.id) as any;
   if (!existing) {
     res.status(404).json({ error: 'User not found' });
     return;
@@ -126,6 +129,12 @@ router.put('/:id', requireAdmin, (req: Request, res: Response) => {
     ).run(nextName, nextEmail, role, req.params.id);
   }
 
+  const changed: string[] = [];
+  if (role !== existing.role) changed.push(`role ${existing.role} → ${role}`);
+  if (nextEmail !== existing.email) changed.push('email changed');
+  if (nextName !== existing.display_name) changed.push('name changed');
+  if (password) changed.push('password reset (signed out everywhere)');
+  if (changed.length) securityLog('user_updated', `"${existing.username}": ${changed.join(', ')}`, { req });
   const user = db.prepare('SELECT id, username, display_name, email, role, notify_on_changes, created_at, updated_at FROM users WHERE id = ?').get(req.params.id);
   res.json(user);
 });
@@ -139,11 +148,13 @@ router.delete('/:id', requireAdmin, (req: Request, res: Response) => {
     return;
   }
 
+  const gone = db.prepare('SELECT username, role FROM users WHERE id = ?').get(userId) as any;
   const result = db.prepare('DELETE FROM users WHERE id = ?').run(userId);
   if (result.changes === 0) {
     res.status(404).json({ error: 'User not found' });
     return;
   }
+  securityLog('user_deleted', `"${gone?.username}" (role ${gone?.role})`, { req });
   revokeUserSessions(userId);
   removeMutesForUser(userId);
   removeBackupRecipientUser(userId);
@@ -155,7 +166,10 @@ router.delete('/:id', requireAdmin, (req: Request, res: Response) => {
 router.post('/:id/logout-all', requireAdmin, (req: Request, res: Response) => {
   const user = db.prepare('SELECT id FROM users WHERE id = ?').get(req.params.id) as any;
   if (!user) { res.status(404).json({ error: 'User not found' }); return; }
-  res.json({ ended: revokeUserSessions(Number(user.id)) });
+  const ended = revokeUserSessions(Number(user.id));
+  const u = db.prepare('SELECT username FROM users WHERE id = ?').get(user.id) as any;
+  securityLog('user_signed_out', `"${u?.username}" signed out everywhere by an admin (${ended} session${ended === 1 ? '' : 's'})`, { req });
+  res.json({ ended });
 });
 
 // Toggle notify_on_changes for a user
@@ -214,7 +228,26 @@ router.post('/invite', requireAdmin, (req: Request, res: Response) => {
   const inviteLink = `${appUrl}/accept-invite?token=${token}`;
 
   const invitation = db.prepare('SELECT * FROM user_invitations WHERE id = ?').get(result.lastInsertRowid);
+  securityLog('user_invited', `${maskEmail(email)} (role ${role || 'user'})`, { req });
   res.status(201).json({ ...invitation, invite_link: inviteLink });
+});
+
+// ── Security log (admin) ─────────────────────────────────────────────────────
+// GET /security-log?event=&search=&page= — newest first, 50 a page
+router.get('/security-log', requireAdmin, (req: Request, res: Response) => {
+  const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1));
+  const where: string[] = [];
+  const params: any[] = [];
+  if (typeof req.query.event === 'string' && /^[a-z_]{1,40}$/.test(req.query.event)) { where.push('event = ?'); params.push(req.query.event); }
+  if (typeof req.query.search === 'string' && req.query.search.trim()) {
+    const q = `%${req.query.search.trim().slice(0, 100)}%`;
+    where.push('(user_name LIKE ? OR detail LIKE ? OR ip LIKE ?)'); params.push(q, q, q);
+  }
+  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const total = Number((db.prepare(`SELECT COUNT(*) AS n FROM security_events ${w}`).get(...params) as any)?.n) || 0;
+  const rows = db.prepare(`SELECT * FROM security_events ${w} ORDER BY id DESC LIMIT 50 OFFSET ?`).all(...params, (page - 1) * 50);
+  const events = db.prepare('SELECT event, COUNT(*) AS n FROM security_events GROUP BY event ORDER BY event').all();
+  res.json({ rows, total, page, pages: Math.max(1, Math.ceil(total / 50)), events, keep_days: SECURITY_LOG_KEEP_DAYS });
 });
 
 // ── List invitations ──────────────────────────────────────────────────────────

@@ -126,3 +126,24 @@ export function archiveBuffer(content: Buffer, meta: ArchiveMeta & { fileName: s
     return false;
   }
 }
+
+/** Deleted / replaced files are kept this long, then removed for good (data minimisation) */
+export const ARCHIVE_KEEP_DAYS = 30;
+
+/** Removes archived files (and their rows) older than ARCHIVE_KEEP_DAYS. Run daily. */
+export function purgeOldArchive(): { count: number; bytes: number } {
+  let count = 0, bytes = 0;
+  try {
+    const rows = db.prepare(`SELECT id, stored_name, size FROM archived_files WHERE datetime(deleted_at) < datetime('now', ?)`)
+      .all(`-${ARCHIVE_KEEP_DAYS} days`) as any[];
+    for (const r of rows) {
+      if (SAFE.test(String(r.stored_name || ''))) {
+        const full = path.join(archiveDir, r.stored_name);
+        try { if (fs.existsSync(full)) fs.unlinkSync(full); } catch (err: any) { console.warn('[archive] could not remove', r.stored_name, err?.message); continue; }
+      }
+      db.prepare('DELETE FROM archived_files WHERE id = ?').run(r.id);
+      count++; bytes += Number(r.size) || 0;
+    }
+  } catch (err: any) { console.error('[archive] purge failed:', err?.message || err); }
+  return { count, bytes };
+}

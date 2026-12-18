@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import db from '../database.js';
+import { securityLog } from '../lib/securityLog.js';
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
 import { uploadInvoice, uploadWireTransfer } from '../middleware/upload.js';
 import { notifyAdmin } from '../lib/notify.js';
@@ -303,6 +304,7 @@ router.post('/bulk-download', (req: Request, res: Response) => {
     .map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 5000);
   if (!ids.length) { res.status(400).json({ error: 'No invoices chosen' }); return; }
   const folders = ['client', 'month', 'operation'].includes(String(req.body?.folders)) ? String(req.body.folders) : 'none';
+  securityLog('data_export', `invoice files ZIP: ${ids.length} invoice${ids.length === 1 ? '' : 's'}${req.body?.include_wire_transfers ? ' + wire transfers' : ''}`, { req });
   const withWires = req.body?.include_wire_transfers === true;
 
   const files: { absPath: string; name: string }[] = [];

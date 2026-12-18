@@ -30,6 +30,37 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal(r.status, 403);
     });
 
+    test('budget API key: reads the allowed figures only; refusals and wrong passwords are in the security log', async () => {
+      const key = { 'x-api-key': 'test-service-key', 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' };
+      assert.equal((await fetch(s.url + '/api/invoices', { headers: key })).status, 200);
+      assert.equal((await fetch(s.url + '/api/users', { headers: key })).status, 403);
+      assert.equal((await fetch(s.url + '/api/backup/list', { headers: key })).status, 403);
+      const r = await fetch(s.url + '/api/customers', { method: 'POST', headers: key, body: JSON.stringify({ name: 'Leak' }) });
+      assert.equal(r.status, 403);
+      const bad = await fetch(s.url + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ username: 'nobody', password: 'wrong-password' }) });
+      assert.equal(bad.status, 401);
+      const log = await s.json('/api/users/security-log');
+      const events = log.rows.map((x: any) => `${x.event}: ${x.detail}`);
+      assert.ok(events.some((e: string) => e.startsWith('service_key_used: refused: POST /api/customers')), events.join('\n'));
+      assert.ok(events.some((e: string) => e.startsWith('login_failed:')), events.join('\n'));
+    });
+
+    test('login codes are stored hashed', async () => {
+      let r = await s.send('POST', '/api/users', { username: 'otpuser', password: 'a-long-password-1', email: 'otp@example.test' });
+      assert.equal(r.status, 201);
+      // No email service in tests → 503, but the code was stored first
+      r = await fetch(s.url + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ username: 'otpuser', password: 'a-long-password-1' }) });
+      assert.equal(r.status, 503);
+      if (engine !== 'native') return;
+      const Database = (await import('better-sqlite3')).default;
+      const d = new Database(s.dbFile, { readonly: true, fileMustExist: true });
+      try {
+        const codes = d.prepare('SELECT o.code FROM login_otps o JOIN users u ON u.id = o.user_id WHERE u.username = ?').all('otpuser') as any[];
+        assert.ok(codes.length >= 1);
+        for (const c of codes) assert.match(c.code, /^sha256:[0-9a-f]{64}$/);
+      } finally { d.close(); }
+    });
+
     test('customers: create, update keeps fields left out, blank clears, delete', async () => {
       let r = await s.send('POST', '/api/customers', { name: 'Acme', email: 'a@acme.test', phone: '123' });
       assert.equal(r.status, 201);

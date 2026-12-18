@@ -18,15 +18,17 @@ import { formatDate } from '../lib/dates';
 import BackupRecipients from '../components/BackupRecipients';
 import PaymentRecipients from '../components/PaymentRecipients';
 import PoApprovalSettings from '../components/PoApprovalSettings';
+import SecurityLog from '../components/SecurityLog';
 import NotificationRules, { scopeOf, scopeLabel, type NotificationRulesData, type Mute } from '../components/NotificationRules';
 
-type TabId = 'users' | 'notifications' | 'payments' | 'po-approvals' | 'backups';
+type TabId = 'users' | 'notifications' | 'payments' | 'po-approvals' | 'backups' | 'security';
 const TABS: { id: TabId; label: string }[] = [
   { id: 'users', label: 'Users' },
   { id: 'notifications', label: 'Notifications' },
   { id: 'payments', label: 'Payments' },
   { id: 'po-approvals', label: 'PO approvals' },
   { id: 'backups', label: 'Backups' },
+  { id: 'security', label: 'Security log' },
 ];
 
 const roleOptions = [
@@ -251,6 +253,7 @@ export default function AdminUsersPage() {
       </div>
 
       {activeTab === 'backups' && <BackupRecipients />}
+      {activeTab === 'security' && <SecurityLog />}
       {activeTab === 'payments' && <PaymentRecipients />}
       {activeTab === 'po-approvals' && <PoApprovalSettings />}
 

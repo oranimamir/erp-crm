@@ -8,6 +8,7 @@ import {
 } from '../lib/backup.js';
 import { buildCronExpr, startBackupScheduler, BackupSchedule } from '../lib/backup-scheduler.js';
 import db from '../database.js';
+import { securityLog } from '../lib/securityLog.js';
 import { generateDownloadToken, readDownloadToken } from '../middleware/auth.js';
 import {
   BACKUP_PARTS, BACKUP_TIMEZONE, getBackupEmailSettings, getLastBackupEmail,
@@ -27,6 +28,7 @@ router.get('/', async (req: Request, res: Response) => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="erp-backup-${timestamp}.zip"`);
+    securityLog('backup_download', 'full backup (database + all files)', { req });
     await createBackupArchive(res);
   } catch (err) {
     console.error('[Backup] Download error:', err);
@@ -85,6 +87,9 @@ export async function backupDownloadByLink(req: Request, res: Response): Promise
     return;
   }
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const who = db.prepare('SELECT display_name, username FROM users WHERE id = ?').get(user.id) as any;
+  securityLog('backup_download', t.what?.full ? 'full backup (database + all files)' : `chosen parts: ${(parsePicks(t.what?.parts) as any[]).map(p => p.part + (p.files ? ' + files' : '')).join(', ')}`,
+    { req, userId: user.id, userName: who?.display_name || who?.username || null });
   try {
     res.setHeader('Content-Type', 'application/zip');
     if (t.what?.full) {
@@ -112,6 +117,7 @@ router.post('/custom', async (req: Request, res: Response) => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="erp-backup-custom-${timestamp}.zip"`);
+    securityLog('backup_download', `chosen parts: ${(picks as any[]).map(p => p.part + (p.files ? ' + files' : '')).join(', ')}`, { req });
     await createCustomArchive(res, picks);
   } catch (err) {
     console.error('[Backup] Custom download error:', err);
@@ -131,6 +137,7 @@ router.get('/invoices-by-category', async (req: Request, res: Response) => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="invoices-by-category-${timestamp}.zip"`);
+    securityLog('backup_download', 'all invoice files by category', { req });
     await createCategorizedInvoiceArchive(res);
   } catch (err) {
     console.error('[Backup] Categorized invoice download error:', err);
@@ -197,6 +204,7 @@ router.get('/download/:filename', (req: Request, res: Response) => {
     res.status(404).json({ error: 'Backup not found' });
     return;
   }
+  securityLog('backup_download', `saved backup ${filename}`, { req });
   res.download(filepath, filename);
 });
 
