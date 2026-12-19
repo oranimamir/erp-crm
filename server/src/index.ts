@@ -307,6 +307,10 @@ try { startRevenueReportScheduler(); } catch (err) { console.warn('[RevenueRepor
       const otps = db.prepare(`DELETE FROM login_otps WHERE datetime(created_at) < datetime('now', '-1 day')`).run().changes;
       if (otps) console.log(`[retention] removed ${otps} old login code(s)`);
     } catch (err) { console.warn('[retention] login codes:', err); }
+    try {
+      const acts = db.prepare(`DELETE FROM activity_log WHERE datetime(created_at) < datetime('now', '-3 months')`).run().changes;
+      if (acts) console.log(`[retention] removed ${acts} notification(s) older than 3 months`);
+    } catch (err) { console.warn('[retention] notifications:', err); }
     const sec = pruneSecurityLog();
     if (sec) console.log(`[retention] removed ${sec} security log entries older than 2 years`);
   };

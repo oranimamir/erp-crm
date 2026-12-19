@@ -44,7 +44,7 @@ React + TS + Vite client / Node + Express + TS server. SQLite via better-sqlite3
 - `SERVICE_API_KEY` (`x-api-key`, budget dashboard): GET only, and only `SERVICE_KEY_PATHS` in `middleware/auth.ts` (dashboard, analytics, demo-expenses, invoices, working-capital, operations, employee-expenses) — anything else 403 + logged
 - Login codes are stored as `sha256:<hex>` (`hashOtp` in `routes/auth.ts`; a plain code issued before still verifies for its 10 minutes); `login_otps` rows older than a day are removed
 - Sign-in rate limits are per person (IP + username / user id: login 20 / 15 min, code 5 / 10 min) with a looser cap per IP (100 / 30) — the office shares one IP
-- Retention (03:20 daily + 2 min after start, `index.ts`): archived files after 30 days (`purgeOldArchive`, `ARCHIVE_KEEP_DAYS`), login codes after a day, security log after 2 years
+- Retention (03:20 daily + 2 min after start, `index.ts`): archived files after 30 days (`purgeOldArchive`, `ARCHIVE_KEEP_DAYS`), login codes after a day, notifications (bell, `activity_log`) after 3 months, security log after 2 years
 - The weekly backup email was paused once (Dec 2026 privacy review, flag `backup_email_paused_2026_12`); User Management → Backups warns that emailed backups leave copies in mailboxes
 - Privacy: logs never carry a full email address (`maskEmail` in `lib/notify.ts` → a***@d***.com); personal data leaves the app only to Railway (hosting), Resend (email), Anthropic API (document reading, not used for training) and the backup bucket (Cloudflare R2, EU jurisdiction)
 - Update endpoints: a field left out keeps its stored value, a field sent blank clears it
