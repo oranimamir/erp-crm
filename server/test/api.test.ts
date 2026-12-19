@@ -145,6 +145,57 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal((await s.send('PUT', `/api/invoices/${inv.id}/wire-transfers/${wt.id}`, { amount: 0 })).status, 400);
     });
 
+    test('money: EUR value from the rate of the invoice date; none to be had → left empty, never 1:1', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'FX Client' })).json();
+      let inv = await (await s.send('POST', '/api/invoices', { invoice_number: `FX-USD-${engine}`, customer_id: c.id, type: 'customer', amount: 1000, currency: 'USD', invoice_date: '2026-01-10' })).json();
+      assert.equal(inv.fx_rate, 0.9);
+      assert.equal(inv.eur_amount, 900);
+      // A currency no service knows: no made-up rate
+      inv = await (await s.send('POST', '/api/invoices', { invoice_number: `FX-QQQ-${engine}`, customer_id: c.id, type: 'customer', amount: 500, currency: 'QQQ', invoice_date: '2026-01-10' })).json();
+      assert.equal(inv.fx_rate, null);
+      assert.equal(inv.eur_amount, null);
+    });
+
+    test('money: partial payments, a wire in another currency, settling the rest', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Balance Client' })).json();
+      const inv = await (await s.send('POST', '/api/invoices', { invoice_number: `BAL-${engine}`, customer_id: c.id, type: 'customer', amount: 1000, currency: 'USD', invoice_date: '2026-01-10' })).json();
+      let r = await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 400, currency: 'USD', payment_date: '2026-02-01' });
+      assert.equal(r.status, 201);
+      const w1 = await r.json();
+      assert.equal(w1.fx_rate, 0.9);          // same currency → the invoice's rate (book value)
+      assert.equal(w1.eur_amount, 360);
+      assert.equal(w1.outstanding, 600);
+      // € 450 at the invoice's rate 0.9 = $ 500
+      r = await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 450, currency: 'EUR', payment_date: '2026-02-03' });
+      const w2 = await r.json();
+      assert.equal(w2.eur_amount, 450);
+      assert.equal(Math.round(w2.outstanding * 100) / 100, 100);
+      r = await s.send('POST', `/api/invoices/${inv.id}/settle`, { note: 'Bank fees' });
+      assert.equal(r.status, 200);
+      const after = await s.json(`/api/invoices/${inv.id}`);
+      assert.equal(after.outstanding, null);
+      assert.equal(after.status, 'paid');
+      assert.equal((await s.send('POST', `/api/invoices/${inv.id}/settle`, {})).status, 400); // nothing left
+    });
+
+    test('money: amounts stored 1:1 by a failed lookup are put right by the repair', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Repair Client' })).json();
+      const inv = await (await s.send('POST', '/api/invoices', { invoice_number: `REP-${engine}`, customer_id: c.id, type: 'customer', amount: 2000, currency: 'USD', invoice_date: '2026-03-01' })).json();
+      const wt = await (await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 2000, currency: 'USD', payment_date: '2026-03-01' })).json();
+      // As an older version stored it when the rate services were down
+      await s.sql([
+        ['UPDATE invoices SET fx_rate = 1, eur_amount = amount WHERE id = ?', [inv.id]],
+        ['UPDATE wire_transfers SET fx_rate = 1, eur_amount = amount WHERE id = ?', [wt.id]],
+      ]);
+      const r = await (await s.send('POST', '/api/health/fx-repair', {})).json();
+      assert.ok(r.invoices >= 1 && r.wires >= 1, JSON.stringify(r));
+      const fixed = await s.json(`/api/invoices/${inv.id}`);
+      assert.equal(fixed.fx_rate, 0.95);
+      assert.equal(fixed.eur_amount, 1900);
+      const wires = (await s.json(`/api/invoices/${inv.id}`)).wire_transfers || [];
+      if (wires.length) assert.equal(wires[0].eur_amount, 1900);
+    });
+
     test('a write survives a hard kill (no clean shutdown)', async () => {
       const r = await s.send('POST', '/api/customers', { name: 'Survivor' });
       assert.equal(r.status, 201);

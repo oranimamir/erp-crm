@@ -8,7 +8,7 @@
 import fs from 'fs';
 import db from '../database.js';
 import { resolveUpload } from './zipFiles.js';
-import { getEurRate } from './fx.js';
+import { getEurRateOrNull } from './fx.js';
 import { notifyAdmin } from './notify.js';
 import { AiBudgetError } from './aiBudget.js';
 import { isCreditError } from './supplierInvoiceReader.js';
@@ -241,8 +241,8 @@ export async function applyAmountCheck(invoiceId: number, amount?: number, decis
   let eurAmount: number | null = inv.eur_amount ?? null;
   if (currency === 'EUR') { fxRate = inv.fx_rate != null ? 1 : null; eurAmount = inv.eur_amount != null ? to : null; }
   else {
-    if (currency !== cur(inv.currency) || !fxRate) {
-      try { fxRate = await getEurRate(currency, inv.invoice_date || 'latest'); } catch { fxRate = null; }
+    if (currency !== cur(inv.currency) || !fxRate || fxRate === 1) {
+      fxRate = await getEurRateOrNull(currency, inv.invoice_date || 'latest');
     }
     eurAmount = fxRate ? Math.round(to * fxRate * 100) / 100 : null;
   }

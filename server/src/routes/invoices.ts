@@ -4,7 +4,7 @@ import { securityLog } from '../lib/securityLog.js';
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
 import { uploadInvoice, uploadWireTransfer } from '../middleware/upload.js';
 import { notifyAdmin } from '../lib/notify.js';
-import { getEurRate } from '../lib/fx.js';
+import { getEurRateOrNull } from '../lib/fx.js';
 import { refreshEstimatedPaymentDate } from '../lib/paymentTerms.js';
 import { resolveUpload, streamZip, safeName } from '../lib/zipFiles.js';
 import { deleteInvoiceDocument } from './invoice-documents.js';
@@ -485,8 +485,9 @@ router.post('/', uploadInvoice.single('file'), async (req: Request, res: Respons
     let eur_amount: number | null = null;
     if (invCurrency.toUpperCase() !== 'EUR') {
       const dateForRate = invoice_date || todayISO();
-      fx_rate = await getEurRate(invCurrency, dateForRate);
-      eur_amount = parseFloat(amount) * fx_rate;
+      // No rate to be had → both left empty (the FX repair fills them later), never 1:1
+      fx_rate = await getEurRateOrNull(invCurrency, dateForRate);
+      eur_amount = fx_rate != null ? parseFloat(amount) * fx_rate : null;
     }
 
     const result = db.prepare(`
@@ -563,8 +564,8 @@ router.put('/:id', uploadInvoice.single('file'), async (req: Request, res: Respo
   let eur_amount = existing.eur_amount;
   if (finalCurrency !== 'EUR') {
     const dateForRate = finalInvoiceDate || today;
-    fx_rate = await getEurRate(finalCurrency, dateForRate);
-    eur_amount = finalAmount * fx_rate;
+    fx_rate = await getEurRateOrNull(finalCurrency, dateForRate);
+    eur_amount = fx_rate != null ? finalAmount * fx_rate : null;
   } else {
     fx_rate = null;
     eur_amount = null;
@@ -770,17 +771,14 @@ router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req
 
 /** A wire's EUR value: from the currency actually transferred; in the invoice's own
  *  currency the invoice's stored rate is reused so Paid YTD lines up with its book value. */
-async function wireEur(invoice: any, amount: number, wireCurrency: string, date: string): Promise<{ fx_rate: number; eur_amount: number }> {
+export async function wireEur(invoice: any, amount: number, wireCurrency: string, date: string): Promise<{ fx_rate: number | null; eur_amount: number | null }> {
   const invoiceCurrency = (invoice.currency || 'USD').toUpperCase();
   if (wireCurrency === 'EUR') return { fx_rate: 1, eur_amount: amount };
-  if (wireCurrency === invoiceCurrency && invoice.fx_rate != null) return { fx_rate: invoice.fx_rate, eur_amount: amount * invoice.fx_rate };
-  try {
-    const fx_rate = await getEurRate(wireCurrency, date);
-    return { fx_rate, eur_amount: amount * fx_rate };
-  } catch (fxErr) {
-    console.warn(`[wire-transfer] FX lookup failed for ${wireCurrency}/${date}, proceeding without conversion:`, fxErr);
-    return { fx_rate: 1, eur_amount: amount };
-  }
+  // (a stored 1 on a non-EUR invoice is a failed lookup, not a rate)
+  if (wireCurrency === invoiceCurrency && invoice.fx_rate != null && invoice.fx_rate !== 1) return { fx_rate: invoice.fx_rate, eur_amount: amount * invoice.fx_rate };
+  const fx_rate = await getEurRateOrNull(wireCurrency, date);
+  if (fx_rate == null) console.warn(`[wire-transfer] no FX rate for ${wireCurrency}/${date} — EUR value left empty until the rate can be had`);
+  return { fx_rate, eur_amount: fx_rate != null ? amount * fx_rate : null };
 }
 
 /** Correct a wire's amount / currency / date / bank reference (a misread proof); EUR value redone */

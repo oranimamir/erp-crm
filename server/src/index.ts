@@ -65,7 +65,7 @@ import { startBackupEmailScheduler, getBackupEmailSettings, saveBackupEmailSetti
 import { purgeOldArchive, ARCHIVE_KEEP_DAYS } from './lib/archive.js';
 import { securityLog, pruneSecurityLog } from './lib/securityLog.js';
 import { startRevenueReportScheduler } from './lib/revenueReport.js';
-import { getEurRate } from './lib/fx.js';
+import { repairStoredFx } from './lib/fxRepair.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -235,21 +235,15 @@ backfillDemoInvoicesHash();
 migrateEmbeddedPdfs();
 backfillEmployeeExpensesHash();
 
-// Backfill eur_amount for non-EUR invoices that are missing it
-try {
-  const rows = db.prepare(
-    `SELECT id, amount, currency, invoice_date, created_at FROM invoices WHERE eur_amount IS NULL AND UPPER(COALESCE(currency, 'USD')) != 'EUR'`
-  ).all() as any[];
-  for (const row of rows) {
-    const cur = (row.currency || 'USD').toUpperCase();
-    const dateForRate = row.invoice_date || row.created_at?.split('T')[0] || 'latest';
-    const rate = await getEurRate(cur, dateForRate);
-    db.prepare('UPDATE invoices SET fx_rate=?, eur_amount=? WHERE id=?').run(rate, row.amount * rate, row.id);
-  }
-  if (rows.length) console.log(`[backfill] Updated eur_amount for ${rows.length} invoices`);
-} catch (err) {
-  console.warn('[backfill] EUR amount backfill failed:', err);
-}
+// Amounts in another currency with no EUR value, or one taken 1:1 when a rate lookup
+// failed, get the rate of their date — 1 minute after startup, then hourly (lib/fxRepair.ts)
+setTimeout(() => { void repairStoredFx(); }, 60_000).unref();
+cron.schedule('17 * * * *', () => {
+  void repairStoredFx()
+    .then(() => backfillDemoInvoicesFx())
+    .then(() => repairExpenseFx())
+    .catch((err: any) => console.warn('[fx-repair] hourly run failed:', err?.message || err));
+});
 
 // Schedule backup based on DB-stored schedule (default: weekly Sunday 02:00 UTC)
 {

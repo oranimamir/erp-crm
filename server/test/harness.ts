@@ -22,7 +22,26 @@ export interface TestServer {
   send(method: string, p: string, body?: any, headers?: Record<string, string>): Promise<Response>;
   kill(signal?: NodeJS.Signals): Promise<void>;
   start(): Promise<void>;
+  /** Stops the server, runs these statements on its database file, starts it again */
+  sql(statements: Array<[string, any[]?]>): Promise<void>;
 }
+
+/** Runs statements straight on the database file (server stopped). */
+async function runSql(dbFile: string, statements: Array<[string, any[]?]>): Promise<void> {
+  const initSqlJs = require('sql.js');
+  const SQL = await initSqlJs();
+  const buf = fs.readFileSync(dbFile);
+  if (buf[18] === 2) { buf[18] = 1; buf[19] = 1; }
+  const d = new SQL.Database(buf);
+  for (const [q, params] of statements) d.run(q, params || []);
+  fs.writeFileSync(dbFile, Buffer.from(d.export()));
+  for (const f of [dbFile + '-wal', dbFile + '-shm']) { try { fs.unlinkSync(f); } catch {} }
+}
+
+// Exchange rates the tests rely on (saved rates are used before any service is asked)
+const TEST_RATES: Array<[string, string, number]> = [
+  ['USD', '2026-01-10', 0.9], ['USD', '2026-02-01', 0.92], ['USD', '2026-02-03', 0.92], ['USD', '2026-03-01', 0.95],
+];
 
 /** Inserts a session row for user 1 straight into the database file (server stopped). */
 async function addSession(dbFile: string): Promise<string> {
@@ -81,6 +100,11 @@ export async function startServer(engine: 'native' | 'sqljs' = 'native'): Promis
       try { process.kill(-c.pid!, signal); } catch { c.kill(signal); }
       await exited;
     },
+    async sql(statements) {
+      await s.kill();
+      await runSql(dbFile, statements);
+      await s.start();
+    },
     get: (p) => fetch(s.url + p, { headers: { Cookie: `erp_session=${token}` } }),
     async json(p) {
       const r = await s.get(p);
@@ -98,6 +122,7 @@ export async function startServer(engine: 'native' | 'sqljs' = 'native'): Promis
   await s.start();
   await s.kill();
   token = await addSession(dbFile);
+  await runSql(dbFile, TEST_RATES.map(([c, d, r]) => [`INSERT OR REPLACE INTO fx_rates (currency, date, rate) VALUES (?, ?, ?)`, [c, d, r]]));
   await s.start();
   return s;
 }

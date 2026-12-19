@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { repairStoredFx } from '../lib/fxRepair.js';
 import fs from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -33,6 +34,12 @@ function endpointWarnings(raw: string | undefined): string[] {
 }
 
 // POST /api/health/backup-check — admin: asks the bucket (via litestream) what it holds, and returns its answer
+// POST /api/health/fx-repair (admin) — runs the EUR-value repair now (it also runs hourly)
+router.post('/fx-repair', async (req: Request, res: Response) => {
+  if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
+  res.json(await repairStoredFx());
+});
+
 router.post('/backup-check', (req: Request, res: Response) => {
   if (req.user?.role !== 'admin') { res.status(403).json({ error: 'Admin access required' }); return; }
   const env = process.env;

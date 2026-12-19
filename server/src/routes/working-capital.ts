@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import db from '../database.js';
-import { getEurRate } from '../lib/fx.js';
+import { getEurRateOrNull } from '../lib/fx.js';
 
 const router = Router();
 
@@ -125,8 +125,8 @@ router.post('/', async (req: Request, res: Response) => {
   let eur_amount: number | null = null;
   try {
     if (cur !== 'EUR') {
-      fx_rate = await getEurRate(cur, expected_date);
-      eur_amount = amt * fx_rate;
+      fx_rate = await getEurRateOrNull(cur, expected_date);
+      eur_amount = fx_rate != null ? amt * fx_rate : null;
     }
   } catch (err: any) {
     console.warn('[working-capital] FX lookup failed:', err?.message || err);
@@ -180,10 +180,10 @@ router.put('/:id', async (req: Request, res: Response) => {
   if (finalCurrency === 'EUR') {
     fx_rate = null;
     eur_amount = null;
-  } else if (amountChanged || currencyChanged || dateChanged || existing.fx_rate == null) {
+  } else if (amountChanged || currencyChanged || dateChanged || existing.fx_rate == null || existing.fx_rate === 1) {
     try {
-      fx_rate = await getEurRate(finalCurrency, finalDate);
-      eur_amount = finalAmount * fx_rate;
+      fx_rate = await getEurRateOrNull(finalCurrency, finalDate);
+      eur_amount = fx_rate != null ? finalAmount * fx_rate : null;
     } catch (err: any) {
       console.warn('[working-capital] FX lookup failed on update:', err?.message || err);
     }

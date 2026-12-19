@@ -4,7 +4,7 @@ import { withBalances, outstandingByOperation, balancesFor } from '../lib/invoic
 import { archiveStored, archiveFile, archiveBuffer, archivedBy, ownerOf, contextOf } from '../lib/archive.js';
 import { refreshEstimatedPaymentDate, dueDateForInvoice } from '../lib/paymentTerms.js';
 import { fileGeneratedForOperation, draftsForOperation } from '../lib/fileGenerated.js';
-import { getEurRate } from '../lib/fx.js';
+import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
 import { notifyAdmin } from '../lib/notify.js';
 import { resolveCountry } from '../lib/portCountry.js';
 import { scoreCandidate } from '../lib/wireMatch.js';
@@ -400,8 +400,8 @@ router.post('/wire-match', async (req: Request, res: Response) => {
   // amounts can be compared on an EUR basis too.
   let amountEur: number | null = amount;
   if (amount != null && currency && currency !== 'EUR') {
-    try { amountEur = amount * await getEurRate(currency, body.transfer_date || 'latest'); }
-    catch { amountEur = null; }
+    const rate = await getEurRateOrNull(currency, body.transfer_date || 'latest');
+    amountEur = rate != null ? amount * rate : null;
   }
 
   const references: string[] = [

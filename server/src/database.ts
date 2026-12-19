@@ -2674,6 +2674,9 @@ export async function initializeDatabase() {
     detail TEXT,
     ip TEXT
   )`);
+  // Every exchange rate fetched (lib/fx.ts): a past date's rate never changes, and after a
+  // restart with the services down the nearest saved rate is far better than none
+  db.exec(`CREATE TABLE IF NOT EXISTS fx_rates (currency TEXT NOT NULL, date TEXT NOT NULL, rate REAL NOT NULL, fetched_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (currency, date))`);
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at)`); } catch (_) { /* exists */ }
 
   // Referential integrity is only as good as the last migration — surface any

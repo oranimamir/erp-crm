@@ -1,3 +1,5 @@
+import db from '../database.js';
+
 const cache = new Map<string, number>();
 const latestCache = new Map<string, { rate: number; fetchedAt: number }>();
 const LATEST_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -13,6 +15,11 @@ async function fetchRate(url: string): Promise<number> {
   const rate = data?.rates?.EUR;
   if (typeof rate !== 'number' || !(rate > 0)) throw new Error('No EUR rate in response');
   return rate;
+}
+
+/** No service answered: a saved rate within a week of the date, else (for 'latest' only) any rate seen this run */
+function fallbackRate(currency: string, date: string): number | null {
+  return nearestSavedRate(currency, date) ?? (date === 'latest' ? lastKnownRate(currency) : undefined) ?? null;
 }
 
 /** Any rate already seen for this currency — far closer than 1.0 when the service is down */
@@ -46,6 +53,33 @@ async function fetchFromServices(currency: string, date: string): Promise<number
   throw last;
 }
 
+// ── Saved rates (table fx_rates) — never throw: the module also runs without a database (unit tests)
+function savedRate(currency: string, date: string): number | undefined {
+  try {
+    const r = date === 'latest'
+      ? db.prepare(`SELECT rate FROM fx_rates WHERE currency = ? AND date = 'latest' AND datetime(fetched_at) > datetime('now', '-1 hour')`).get(currency) as any
+      : db.prepare('SELECT rate FROM fx_rates WHERE currency = ? AND date = ?').get(currency, date) as any;
+    return r?.rate > 0 ? r.rate : undefined;
+  } catch { return undefined; }
+}
+function saveRate(currency: string, date: string, rate: number): void {
+  try { db.prepare(`INSERT OR REPLACE INTO fx_rates (currency, date, rate, fetched_at) VALUES (?, ?, ?, datetime('now'))`).run(currency, date, rate); } catch { /* no database */ }
+}
+/**
+ * The saved rate closest to the date, only within NEAR_DAYS of it (rates move ~1–2 % a
+ * week, against the 8 % error of USD 1:1); for 'latest' the newest saved rate (≤ 7 days).
+ */
+const NEAR_DAYS = 7;
+function nearestSavedRate(currency: string, date: string): number | undefined {
+  try {
+    const target = date === 'latest' ? new Date().toISOString().slice(0, 10) : date;
+    const r = db.prepare(`
+      SELECT rate, ABS(julianday(CASE WHEN date = 'latest' THEN substr(fetched_at, 1, 10) ELSE date END) - julianday(?)) AS gap
+      FROM fx_rates WHERE currency = ? ORDER BY gap LIMIT 1`).get(target, currency) as any;
+    return r && r.rate > 0 && r.gap <= NEAR_DAYS ? r.rate : undefined;
+  } catch { return undefined; }
+}
+
 /** The rate, or null when no service answers and none was seen before (never a made-up 1.0). */
 export async function getEurRateOrNull(currency: string, date: string): Promise<number | null> {
   currency = String(currency || '').trim().toUpperCase();
@@ -61,18 +95,25 @@ export async function getEurRateOrNull(currency: string, date: string): Promise<
   } else if (cache.has(`${currency}-${date}`)) {
     return cache.get(`${currency}-${date}`)!;
   }
+  const saved = savedRate(currency, date);
+  if (saved) {
+    if (date === 'latest') latestCache.set(currency, { rate: saved, fetchedAt: Date.now() });
+    else cache.set(`${currency}-${date}`, saved);
+    return saved;
+  }
   // A lookup that just failed is not tried again for a while (each try waits on the services' timeouts)
   const failKey = `${currency}-${date}`;
-  if ((failedUntil.get(failKey) || 0) > Date.now()) return lastKnownRate(currency) ?? null;
+  if ((failedUntil.get(failKey) || 0) > Date.now()) return fallbackRate(currency, date);
   try {
     const rate = await fetchFromServices(currency, date);
     if (date === 'latest') latestCache.set(currency, { rate, fetchedAt: Date.now() });
     else cache.set(`${currency}-${date}`, rate);
+    saveRate(currency, date, rate);
     return rate;
   } catch (err) {
     console.warn(`FX rate fetch failed for ${currency} on ${date}:`, (err as any)?.message || err);
     failedUntil.set(failKey, Date.now() + FAIL_RETRY_MS);
-    return lastKnownRate(currency) ?? null;
+    return fallbackRate(currency, date);
   }
 }
 

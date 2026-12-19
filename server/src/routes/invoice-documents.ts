@@ -22,7 +22,7 @@ import {
 } from '../lib/document-pdf.js';
 import { normalizeLayout, SAMPLE_INVOICE_LAYOUT, SAMPLE_INVOICE_TERMS, TECHNOLOGY_INVOICE_LAYOUT, techInvoiceData, upgradeTechnologyLayout } from '../lib/invoiceLayout.js';
 import { INVOICE_CATEGORIES, invoiceCategoryOf } from '../lib/expenseCategories.js';
-import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
+import { getEurRateOrNull } from '../lib/fx.js';
 import { refreshEstimatedPaymentDate } from '../lib/paymentTerms.js';
 import { deletePackingListsForInvoice } from './packing-lists.js';
 import {
@@ -265,8 +265,8 @@ async function syncRecordedInvoice(docId: number): Promise<void> {
   let fxRate: number | null = null;
   let eurAmount: number | null = null;
   if (currency !== 'EUR') {
-    try { fxRate = await getEurRate(currency, invoiceDate); eurAmount = total * fxRate; }
-    catch { /* rate unavailable — aggregates fall back to the amount */ }
+    fxRate = await getEurRateOrNull(currency, invoiceDate);
+    eurAmount = fxRate != null ? total * fxRate : null; // none → the FX repair fills it later
   }
 
   // A copy of the PDF where recorded invoices keep theirs
@@ -416,8 +416,8 @@ export async function reconcileRecordedTotals(): Promise<number> {
       let eurAmount: number | null = r.eur_amount ?? null;
       if (currency === 'EUR') { fxRate = null; eurAmount = null; }
       else if (amountOff || currencyOff) {
-        if (currencyOff || !fxRate) {
-          try { fxRate = await getEurRate(currency, data.doc_date || r.invoice_date || todayISO()); } catch { fxRate = null; }
+        if (currencyOff || !fxRate || fxRate === 1) {
+          fxRate = await getEurRateOrNull(currency, data.doc_date || r.invoice_date || todayISO());
         }
         eurAmount = fxRate ? total * fxRate : null;
       }
