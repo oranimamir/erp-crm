@@ -30,8 +30,10 @@ const LABELS: Record<string, string> = {
   data_export: 'Data exported',
   service_key_used: 'Budget API key',
   archive_purged: 'Archive cleaned',
+  personal_data_search: 'Personal data search',
+  personal_data_anonymised: 'Personal data anonymised',
 };
-const WARN = new Set(['login_failed', 'code_failed', 'code_locked', 'user_deleted']);
+const WARN = new Set(['login_failed', 'code_failed', 'code_locked', 'user_deleted', 'personal_data_anonymised']);
 
 const fmtTime = (s: string) => {
   const d = new Date(s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z'));

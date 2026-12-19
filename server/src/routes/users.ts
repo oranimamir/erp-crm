@@ -8,6 +8,7 @@ import { removePaymentRecipientUser } from '../lib/paymentEmail.js';
 import { liveSessionCounts, revokeUserSessions } from '../lib/sessions.js';
 import { securityLog, SECURITY_LOG_KEEP_DAYS } from '../lib/securityLog.js';
 import { maskEmail } from '../lib/notify.js';
+import { cleanTerms, findPersonalData, exportPersonalData, anonymisePersonalData } from '../lib/personalData.js';
 
 const router = Router();
 
@@ -248,6 +249,35 @@ router.get('/security-log', requireAdmin, (req: Request, res: Response) => {
   const rows = db.prepare(`SELECT * FROM security_events ${w} ORDER BY id DESC LIMIT 50 OFFSET ?`).all(...params, (page - 1) * 50);
   const events = db.prepare('SELECT event, COUNT(*) AS n FROM security_events GROUP BY event ORDER BY event').all();
   res.json({ rows, total, page, pages: Math.max(1, Math.ceil(total / 50)), events, keep_days: SECURITY_LOG_KEEP_DAYS });
+});
+
+// ── Personal data requests (GDPR access / erasure) ───────────────────────────
+// The terms themselves are never written to the logs (that would keep what is erased)
+const termsHint = 'Enter at least one name, email or phone of 4 characters or more';
+router.post('/personal-data/search', requireAdmin, (req: Request, res: Response) => {
+  const terms = cleanTerms(req.body?.terms);
+  if (!terms.length) { res.status(400).json({ error: termsHint }); return; }
+  const found = findPersonalData(terms, 200);
+  securityLog('personal_data_search', `${terms.length} term(s): ${found.reduce((n, f) => n + f.count, 0)} row(s) in ${found.length} place(s)`, { req });
+  res.json({ terms, found: found.map(f => ({ ...f, rows: f.rows.slice(0, 50).map(({ row, ...r }) => r) })) });
+});
+router.post('/personal-data/export', requireAdmin, async (req: Request, res: Response) => {
+  const terms = cleanTerms(req.body?.terms);
+  if (!terms.length) { res.status(400).json({ error: termsHint }); return; }
+  const buf = await exportPersonalData(terms);
+  securityLog('data_export', `personal data export (${terms.length} term(s))`, { req });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="personal-data.xlsx"');
+  res.send(buf);
+});
+router.post('/personal-data/anonymise', requireAdmin, (req: Request, res: Response) => {
+  const terms = cleanTerms(req.body?.terms);
+  if (!terms.length) { res.status(400).json({ error: termsHint }); return; }
+  if (req.body?.confirm !== 'ANONYMISE') { res.status(400).json({ error: 'Type ANONYMISE to confirm' }); return; }
+  const r = anonymisePersonalData(terms);
+  const n = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+  securityLog('personal_data_anonymised', `${n(r.changed)} row(s) anonymised, ${n(r.deleted)} saved reading(s) deleted, ${n(r.kept)} accounting row(s) kept`, { req });
+  res.json(r);
 });
 
 // ── List invitations ──────────────────────────────────────────────────────────

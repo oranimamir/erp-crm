@@ -19,9 +19,10 @@ import BackupRecipients from '../components/BackupRecipients';
 import PaymentRecipients from '../components/PaymentRecipients';
 import PoApprovalSettings from '../components/PoApprovalSettings';
 import SecurityLog from '../components/SecurityLog';
+import PersonalDataTool from '../components/PersonalDataTool';
 import NotificationRules, { scopeOf, scopeLabel, type NotificationRulesData, type Mute } from '../components/NotificationRules';
 
-type TabId = 'users' | 'notifications' | 'payments' | 'po-approvals' | 'backups' | 'security';
+type TabId = 'users' | 'notifications' | 'payments' | 'po-approvals' | 'backups' | 'security' | 'personal-data';
 const TABS: { id: TabId; label: string }[] = [
   { id: 'users', label: 'Users' },
   { id: 'notifications', label: 'Notifications' },
@@ -29,6 +30,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'po-approvals', label: 'PO approvals' },
   { id: 'backups', label: 'Backups' },
   { id: 'security', label: 'Security log' },
+  { id: 'personal-data', label: 'Personal data' },
 ];
 
 const roleOptions = [
@@ -254,6 +256,7 @@ export default function AdminUsersPage() {
 
       {activeTab === 'backups' && <BackupRecipients />}
       {activeTab === 'security' && <SecurityLog />}
+      {activeTab === 'personal-data' && <PersonalDataTool />}
       {activeTab === 'payments' && <PaymentRecipients />}
       {activeTab === 'po-approvals' && <PoApprovalSettings />}
 

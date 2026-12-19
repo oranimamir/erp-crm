@@ -196,6 +196,29 @@ for (const engine of ['native', 'sqljs'] as const) {
       if (wires.length) assert.equal(wires[0].eur_amount, 1900);
     });
 
+    test('personal data: found everywhere, exported, anonymised — accounting records kept', async () => {
+      const email = `jan.peeters.${engine}@example.test`;
+      const c = await (await s.send('POST', '/api/customers', { name: `Peeters BV ${engine}`, email, phone: '0476' })).json();
+      const inv = await (await s.send('POST', '/api/invoices', { invoice_number: `PD-${engine}`, customer_id: c.id, type: 'customer', amount: 10, currency: 'EUR', notes: `Contact ${email}` })).json();
+      let r = await s.send('POST', '/api/users/personal-data/search', { terms: [email] });
+      const found = (await r.json()).found as any[];
+      const by = (t: string) => found.find(f => f.table === t);
+      assert.equal(by('customers')?.policy, 'erasable');
+      assert.equal(by('invoices')?.policy, 'kept');
+      r = await s.send('POST', '/api/users/personal-data/export', { terms: [email] });
+      assert.equal(r.status, 200);
+      assert.ok((await r.arrayBuffer()).byteLength > 1000);
+      assert.equal((await s.send('POST', '/api/users/personal-data/anonymise', { terms: [email] })).status, 400); // no confirmation
+      r = await s.send('POST', '/api/users/personal-data/anonymise', { terms: [email], confirm: 'ANONYMISE' });
+      assert.equal(r.status, 200);
+      const cust = await s.json(`/api/customers/${c.id}`);
+      assert.equal(cust.email, '[removed]');
+      assert.equal(cust.name, `Peeters BV ${engine}`);
+      const keptInv = await s.json(`/api/invoices/${inv.id}`);
+      assert.equal(keptInv.notes, `Contact ${email}`);
+      assert.equal((await s.send('POST', '/api/users/personal-data/search', { terms: ['ab'] })).status, 400);
+    });
+
     test('a write survives a hard kill (no clean shutdown)', async () => {
       const r = await s.send('POST', '/api/customers', { name: 'Survivor' });
       assert.equal(r.status, 201);
