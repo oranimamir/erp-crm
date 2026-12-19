@@ -554,6 +554,17 @@ class DatabaseWrapper {
 
 const db = new DatabaseWrapper();
 
+/**
+ * The schema upgrades below are "add this column / index if missing": an error saying it is
+ * already there is the normal case; anything else (a typo, a locked or full database) used to
+ * be swallowed too, leaving a column missing without a word — now it is logged.
+ */
+function migrationNote(e: unknown): void {
+  const msg = String((e as any)?.message ?? e);
+  if (/duplicate column name|already exists/i.test(msg)) return;
+  console.warn('[migration] schema change not applied:', msg);
+}
+
 export async function initializeDatabase() {
   logStorageBanner();
   await db.init();
@@ -858,41 +869,41 @@ export async function initializeDatabase() {
   }
 
   // Add email column to users
-  try { db.exec(`ALTER TABLE users ADD COLUMN email TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE users ADD COLUMN email TEXT`); } catch (e) { migrationNote(e); }
 
   // Add invoice_date and payment_date columns to invoices
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN invoice_date TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN payment_date TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN invoice_date TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN payment_date TEXT`); } catch (e) { migrationNote(e); }
 
   // Add unit column to order_items
-  try { db.exec(`ALTER TABLE order_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'tons'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE order_items ADD COLUMN unit TEXT NOT NULL DEFAULT 'tons'`); } catch (e) { migrationNote(e); }
   // Add packaging and currency columns to order_items
-  try { db.exec(`ALTER TABLE order_items ADD COLUMN packaging TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE order_items ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE order_items ADD COLUMN packaging TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE order_items ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD'`); } catch (e) { migrationNote(e); }
   // Add client_product_name to order_items
-  try { db.exec(`ALTER TABLE order_items ADD COLUMN client_product_name TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE order_items ADD COLUMN client_product_name TEXT`); } catch (e) { migrationNote(e); }
 
   // Add new order-level fields
-  try { db.exec(`ALTER TABLE orders ADD COLUMN order_date TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN inco_terms TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN destination TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN transport TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN delivery_date TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN payment_terms TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN order_date TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN inco_terms TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN destination TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN transport TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN delivery_date TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN payment_terms TEXT`); } catch (e) { migrationNote(e); }
   // Add file attachment columns to orders
-  try { db.exec(`ALTER TABLE orders ADD COLUMN file_path TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN file_name TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN file_path TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN file_name TEXT`); } catch (e) { migrationNote(e); }
   // Add our_ref and po_number to invoices
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN our_ref TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN po_number TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN our_ref TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN po_number TEXT`); } catch (e) { migrationNote(e); }
   // Add operation_number to orders
-  try { db.exec(`ALTER TABLE orders ADD COLUMN operation_number TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN operation_number TEXT`); } catch (e) { migrationNote(e); }
   // Add email to users (for admin notifications)
-  try { db.exec(`ALTER TABLE users ADD COLUMN email TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE users ADD COLUMN email TEXT`); } catch (e) { migrationNote(e); }
   // Add notify_on_changes flag to users
-  try { db.exec(`ALTER TABLE users ADD COLUMN notify_on_changes INTEGER NOT NULL DEFAULT 0`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE users ADD COLUMN notify_on_changes INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
   // Add operation_id to invoices
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN operation_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN operation_id INTEGER`); } catch (e) { migrationNote(e); }
   // One-time fix: wire transfers uploaded in 2026-02 for invoices dated in 2025
   // (historical bookkeeping uploads that got today's date instead of the actual payment date)
   try {
@@ -910,19 +921,19 @@ export async function initializeDatabase() {
   } catch (_) { /* safe to ignore */ }
 
   // Add EUR FX columns to invoices and wire_transfers
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN fx_rate REAL`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN eur_amount REAL`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN fx_rate REAL`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN eur_amount REAL`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN fx_rate REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN eur_amount REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN fx_rate REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN eur_amount REAL`); } catch (e) { migrationNote(e); }
   // The currency the wire was paid in (blank on older rows = the invoice's)
-  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN currency TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN currency TEXT`); } catch (e) { migrationNote(e); }
 
   // Tonnage recorded on the invoice itself, in metric tons. An invoice is the
   // billing document for a quantity actually shipped, so it carries its own
   // figure rather than borrowing one from the order behind its operation —
   // orders get split, revised and part-shipped, and invoices with no operation
   // link had no tonnage at all. NULL means "not recorded", never zero.
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN quantity_mt REAL`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN quantity_mt REAL`); } catch (e) { migrationNote(e); }
 
   // Migrate operations statuses: old values → new (only legacy statuses, never touch 'completed')
   try {
@@ -944,7 +955,7 @@ export async function initializeDatabase() {
   }
 
   // Add payment_due_date to orders (set when status → shipped, from the operation's estimated payment date)
-  try { db.exec(`ALTER TABLE orders ADD COLUMN payment_due_date TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN payment_due_date TEXT`); } catch (e) { migrationNote(e); }
   // Backfill payment_date on paid invoices that are missing it (so they appear in cash flow)
   try {
     db.exec(`
@@ -955,10 +966,7 @@ export async function initializeDatabase() {
         AND NOT EXISTS (SELECT 1 FROM wire_transfers wt WHERE wt.invoice_id = invoices.id)
     `);
   } catch (_) { /* ignore */ }
-  // Add product column to packaging
-  try { db.exec(`ALTER TABLE packaging ADD COLUMN product TEXT`); } catch (_) { /* column may already exist */ }
-
-  // Packaging table
+  // Packaging table (an older one gets the product column right after)
   db.exec(`
     CREATE TABLE IF NOT EXISTS packaging (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -978,6 +986,7 @@ export async function initializeDatabase() {
       updated_at TEXT DEFAULT (datetime('now'))
     )
   `);
+  try { db.exec(`ALTER TABLE packaging ADD COLUMN product TEXT`); } catch (e) { migrationNote(e); }
   // Remove UNIQUE constraint from packaging.code if it still exists
   try {
     const schema = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='packaging'").get() as any)?.sql || '';
@@ -1055,18 +1064,18 @@ export async function initializeDatabase() {
   }
 
   // Add ship_date to operations
-  try { db.exec(`ALTER TABLE operations ADD COLUMN ship_date TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN ship_date TEXT`); } catch (e) { migrationNote(e); }
 
   // Add ETD / ETA to operations
-  try { db.exec(`ALTER TABLE operations ADD COLUMN etd TEXT`); } catch (_) { /* already exists */ }
-  try { db.exec(`ALTER TABLE operations ADD COLUMN eta TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN etd TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN eta TEXT`); } catch (e) { migrationNote(e); }
 
   // Estimated payment date — editable per operation
-  try { db.exec(`ALTER TABLE operations ADD COLUMN estimated_payment_date TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN estimated_payment_date TEXT`); } catch (e) { migrationNote(e); }
   // Whether estimated_payment_date was derived from the order's payment terms
   // ('auto') or typed by the user ('manual'). A manual date is never recomputed;
   // an auto one is refreshed whenever an invoice or BL date changes.
-  try { db.exec(`ALTER TABLE operations ADD COLUMN estimated_payment_date_source TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN estimated_payment_date_source TEXT`); } catch (e) { migrationNote(e); }
   // Before this column existed the only way a date got stored was the user
   // typing it (or confirming a BL date), so every pre-existing value is a manual
   // one and must not be overwritten by the first auto-refresh.
@@ -1078,10 +1087,10 @@ export async function initializeDatabase() {
   } catch (_) { /* column may not exist on very old schemas */ }
 
   // Bill of Lading date — read from the uploaded BL; drives estimated_payment_date for BL-based terms
-  try { db.exec(`ALTER TABLE operations ADD COLUMN bl_date TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN bl_date TEXT`); } catch (e) { migrationNote(e); }
 
   // Country override per operation (falls back to order destination if NULL)
-  try { db.exec(`ALTER TABLE operations ADD COLUMN country TEXT`); } catch (_) { /* already exists */ }
+  try { db.exec(`ALTER TABLE operations ADD COLUMN country TEXT`); } catch (e) { migrationNote(e); }
 
   // Warehouse stock (from weekly CSV upload)
   db.exec(`
@@ -1100,9 +1109,9 @@ export async function initializeDatabase() {
       uploaded_at TEXT DEFAULT (datetime('now'))
     )
   `);
-  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN whs TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN location TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN batch_number TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN whs TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN location TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN batch_number TEXT`); } catch (e) { migrationNote(e); }
 
   // Upload history log for warehouse stock
   db.exec(`
@@ -1115,7 +1124,7 @@ export async function initializeDatabase() {
       source TEXT DEFAULT 'manual'
     )
   `);
-  try { db.exec(`ALTER TABLE warehouse_stock_uploads ADD COLUMN source TEXT DEFAULT 'manual'`); } catch (_) {}
+  try { db.exec(`ALTER TABLE warehouse_stock_uploads ADD COLUMN source TEXT DEFAULT 'manual'`); } catch (e) { migrationNote(e); }
 
   // First start only: an admin to sign in with. Never re-created once users
   // exist — deleting or renaming "admin" used to bring back admin/admin123 on
@@ -1176,11 +1185,11 @@ export async function initializeDatabase() {
   `);
 
   // Add product field to batches (populated from CSV description)
-  try { db.exec(`ALTER TABLE batches ADD COLUMN product TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE batches ADD COLUMN product TEXT`); } catch (e) { migrationNote(e); }
   // Add category field to batches
-  try { db.exec(`ALTER TABLE batches ADD COLUMN category TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE batches ADD COLUMN category TEXT`); } catch (e) { migrationNote(e); }
   // Add is_finished field to batches (0 = ongoing, 1 = finished)
-  try { db.exec(`ALTER TABLE batches ADD COLUMN is_finished INTEGER NOT NULL DEFAULT 0`); } catch (_) {}
+  try { db.exec(`ALTER TABLE batches ADD COLUMN is_finished INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
 
   // Batch documents (COA and other tagged documents per batch)
   db.exec(`
@@ -1206,8 +1215,8 @@ export async function initializeDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
-  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN warehouse_id INTEGER`); } catch (_) {}
-  try { db.exec(`ALTER TABLE warehouse_stock_uploads ADD COLUMN warehouse_id INTEGER`); } catch (_) {}
+  try { db.exec(`ALTER TABLE warehouse_stock ADD COLUMN warehouse_id INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE warehouse_stock_uploads ADD COLUMN warehouse_id INTEGER`); } catch (e) { migrationNote(e); }
   try {
     if (!(db.prepare('SELECT 1 FROM warehouses LIMIT 1').get())) db.prepare(`INSERT INTO warehouses (name) VALUES ('NTG')`).run();
     const ntg = (db.prepare(`SELECT id FROM warehouses WHERE name = 'NTG'`).get() as any)?.id
@@ -1217,19 +1226,19 @@ export async function initializeDatabase() {
       db.prepare('UPDATE warehouse_stock_uploads SET warehouse_id = ? WHERE warehouse_id IS NULL').run(ntg);
     }
   } catch (err) { console.warn('[db] warehouses setup failed:', err); }
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_warehouse ON warehouse_stock(warehouse_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_warehouse ON warehouse_stock(warehouse_id)`); } catch (e) { migrationNote(e); }
 
   // Performance indexes on frequently queried columns
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_customer_id ON invoices(customer_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_operation_id ON invoices(operation_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_orders_operation_number ON orders(operation_number)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_article ON warehouse_stock(article)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_batch ON warehouse_stock(batch_number)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_batch_documents_batch_id ON batch_documents(batch_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_login_otps_user_id ON login_otps(user_id)`); } catch (_) {}
-  try { db.exec(`ALTER TABLE login_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_status ON invoices(status)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_customer_id ON invoices(customer_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invoices_operation_id ON invoices(operation_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_orders_operation_number ON orders(operation_number)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_operations_status ON operations(status)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_article ON warehouse_stock(article)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_warehouse_stock_batch ON warehouse_stock(batch_number)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_batch_documents_batch_id ON batch_documents(batch_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_login_otps_user_id ON login_otps(user_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE login_otps ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
 
   // Activity log for in-app notifications
   db.exec(`
@@ -1242,10 +1251,10 @@ export async function initializeDatabase() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_activity_log_created_at ON activity_log(created_at)`); } catch (_) {}
-  try { db.exec(`ALTER TABLE users ADD COLUMN notifications_last_read_at TEXT`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_activity_log_created_at ON activity_log(created_at)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE users ADD COLUMN notifications_last_read_at TEXT`); } catch (e) { migrationNote(e); }
   // Who made the change, so a user can be set not to see someone's changes
-  try { db.exec(`ALTER TABLE activity_log ADD COLUMN performed_by_id INTEGER`); } catch (_) {}
+  try { db.exec(`ALTER TABLE activity_log ADD COLUMN performed_by_id INTEGER`); } catch (e) { migrationNote(e); }
 
   // Drop the legacy invoice_payments installment table — partial payment flow removed
   try { db.exec(`DROP TABLE IF EXISTS invoice_payments`); } catch (_) {}
@@ -1433,11 +1442,11 @@ export async function initializeDatabase() {
       FOREIGN KEY (batch_id) REFERENCES demo_upload_batches(id) ON DELETE CASCADE
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_month ON demo_invoices(month)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_category ON demo_invoices(category)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_supplier ON demo_invoices(supplier)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_batch ON demo_invoices(batch_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_domain ON demo_invoices(domain)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_month ON demo_invoices(month)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_category ON demo_invoices(category)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_supplier ON demo_invoices(supplier)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_batch ON demo_invoices(batch_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_demo_invoices_domain ON demo_invoices(domain)`); } catch (e) { migrationNote(e); }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS demo_supplier_mappings (
@@ -1451,28 +1460,28 @@ export async function initializeDatabase() {
   `);
 
   // Migrations: add domain columns to existing tables
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_amount REAL NOT NULL DEFAULT 0`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN note TEXT NOT NULL DEFAULT ''`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN uploaded_by_name TEXT NOT NULL DEFAULT ''`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN flagged INTEGER DEFAULT 0`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_reviewed INTEGER DEFAULT 0`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN flag_comment TEXT DEFAULT ''`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN fx_rate REAL`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN eur_amount REAL`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_eur_amount REAL`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN file_hash TEXT`); } catch (_) {}
-  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_invoices_file_hash ON demo_invoices(file_hash) WHERE file_hash IS NOT NULL`); } catch (_) {}
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN domain TEXT NOT NULL DEFAULT 'demo'`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_amount REAL NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN display_name TEXT NOT NULL DEFAULT ''`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN note TEXT NOT NULL DEFAULT ''`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_upload_batches ADD COLUMN uploaded_by_name TEXT NOT NULL DEFAULT ''`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN flagged INTEGER DEFAULT 0`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_reviewed INTEGER DEFAULT 0`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN flag_comment TEXT DEFAULT ''`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN fx_rate REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN eur_amount REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_eur_amount REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN file_hash TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_invoices_file_hash ON demo_invoices(file_hash) WHERE file_hash IS NOT NULL`); } catch (e) { migrationNote(e); }
   // What the invoice reader found on the document (supplier VAT no. drives supplier matching)
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN supplier_vat TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN supplier_country TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_rate REAL`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN parse_source TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN parse_warnings TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN vat_number TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN supplier_vat TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN supplier_country TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN vat_rate REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN parse_source TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN parse_warnings TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE demo_supplier_mappings ADD COLUMN vat_number TEXT`); } catch (e) { migrationNote(e); }
   // Claude's reading of a supplier invoice, keyed by the file's sha256 — each file is read once
   db.exec(`
     CREATE TABLE IF NOT EXISTS invoice_extractions (
@@ -1555,7 +1564,7 @@ export async function initializeDatabase() {
       ended_at TEXT
     )
   `);
-  try { db.exec(`ALTER TABLE invoice_read_batches ADD COLUMN run_id INTEGER`); } catch (_) {}
+  try { db.exec(`ALTER TABLE invoice_read_batches ADD COLUMN run_id INTEGER`); } catch (e) { migrationNote(e); }
   // Token use of every AI call (invoice reading), for the spend shown in the app
   db.exec(`
     CREATE TABLE IF NOT EXISTS ai_usage (
@@ -1611,10 +1620,10 @@ export async function initializeDatabase() {
       FOREIGN KEY (uploaded_by) REFERENCES users(id)
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_employee_expenses_employee ON employee_expenses(employee_name)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_employee_expenses_period ON employee_expenses(period_month)`); } catch (_) {}
-  try { db.exec(`ALTER TABLE employee_expenses ADD COLUMN file_hash TEXT`); } catch (_) {}
-  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_expenses_file_hash ON employee_expenses(file_hash) WHERE file_hash IS NOT NULL`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_employee_expenses_employee ON employee_expenses(employee_name)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_employee_expenses_period ON employee_expenses(period_month)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE employee_expenses ADD COLUMN file_hash TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_expenses_file_hash ON employee_expenses(file_hash) WHERE file_hash IS NOT NULL`); } catch (e) { migrationNote(e); }
 
   // ── Net salary uploads (payroll summaries) ────────────────────────────────
   db.exec(`
@@ -1633,7 +1642,7 @@ export async function initializeDatabase() {
       FOREIGN KEY (uploaded_by) REFERENCES users(id)
     )
   `);
-  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_net_salary_uploads_hash ON net_salary_uploads(file_hash) WHERE file_hash IS NOT NULL`); } catch (_) {}
+  try { db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_net_salary_uploads_hash ON net_salary_uploads(file_hash) WHERE file_hash IS NOT NULL`); } catch (e) { migrationNote(e); }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS net_salaries (
@@ -1664,16 +1673,16 @@ export async function initializeDatabase() {
       FOREIGN KEY (order_id)    REFERENCES orders(id)    ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_forecasts_date ON working_capital_forecasts(expected_date)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_forecasts_status ON working_capital_forecasts(status)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_net_salaries_month ON net_salaries(month)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_net_salaries_upload ON net_salaries(upload_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_forecasts_date ON working_capital_forecasts(expected_date)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_forecasts_status ON working_capital_forecasts(status)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_net_salaries_month ON net_salaries(month)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_net_salaries_upload ON net_salaries(upload_id)`); } catch (e) { migrationNote(e); }
 
   // payments: add eur_amount + fx_rate so we can aggregate in EUR without re-deriving
   // FX every time. Backfill by reusing the invoice's stored fx_rate so payment EUR
   // values line up with the invoice's book value (same convention as wire_transfers).
-  try { db.exec(`ALTER TABLE payments ADD COLUMN fx_rate REAL`); } catch (_) {}
-  try { db.exec(`ALTER TABLE payments ADD COLUMN eur_amount REAL`); } catch (_) {}
+  try { db.exec(`ALTER TABLE payments ADD COLUMN fx_rate REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE payments ADD COLUMN eur_amount REAL`); } catch (e) { migrationNote(e); }
   try {
     db.prepare(`
       UPDATE payments
@@ -1688,11 +1697,11 @@ export async function initializeDatabase() {
 
   // Switch working_capital_forecasts: supplier_id -> supplier_name (free text from XML invoices),
   // order_id -> operation_id (link to operations instead of orders).
-  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN supplier_name TEXT`); } catch (_) {}
-  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN operation_id INTEGER REFERENCES operations(id) ON DELETE SET NULL`); } catch (_) {}
+  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN supplier_name TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN operation_id INTEGER REFERENCES operations(id) ON DELETE SET NULL`); } catch (e) { migrationNote(e); }
   // archived: once a planned outflow has actually been paid, the user archives the
   // row so it drops out of the active list/chart/totals but stays on record.
-  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); } catch (_) {}
+  try { db.exec(`ALTER TABLE working_capital_forecasts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
   try {
     db.prepare(`
       UPDATE working_capital_forecasts
@@ -1720,8 +1729,8 @@ export async function initializeDatabase() {
       FOREIGN KEY (operation_id) REFERENCES operations(id)                 ON DELETE CASCADE
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_fo_forecast ON working_capital_forecast_operations(forecast_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_fo_operation ON working_capital_forecast_operations(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_fo_forecast ON working_capital_forecast_operations(forecast_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wc_fo_operation ON working_capital_forecast_operations(operation_id)`); } catch (e) { migrationNote(e); }
   // Backfill: copy each forecast's single operation_id into the join table
   try {
     db.prepare(`
@@ -1754,8 +1763,8 @@ export async function initializeDatabase() {
       FOREIGN KEY (created_by)   REFERENCES users(id)                ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_oc_order ON order_confirmations(order_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_oc_operation ON order_confirmations(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_oc_order ON order_confirmations(order_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_oc_operation ON order_confirmations(operation_id)`); } catch (e) { migrationNote(e); }
 
   // Confirmations file themselves under this document category
   try {
@@ -1788,7 +1797,7 @@ export async function initializeDatabase() {
       FOREIGN KEY (created_by)   REFERENCES users(id)               ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pi_operation ON proforma_invoices(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pi_operation ON proforma_invoices(operation_id)`); } catch (e) { migrationNote(e); }
   try { db.prepare(`INSERT OR IGNORE INTO document_categories (name) VALUES ('Proforma Invoice')`).run(); } catch { /* ignore */ }
 
   // ── Commercial invoices ─────────────────────────────────────────────────
@@ -1814,12 +1823,12 @@ export async function initializeDatabase() {
       FOREIGN KEY (created_by)   REFERENCES users(id)                ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invdoc_order ON invoice_documents(order_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invdoc_operation ON invoice_documents(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invdoc_order ON invoice_documents(order_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_invdoc_operation ON invoice_documents(operation_id)`); } catch (e) { migrationNote(e); }
   // The recorded invoice (`invoices` row) a generated invoice is filed as
-  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN invoice_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN invoice_id INTEGER`); } catch (e) { migrationNote(e); }
   // 'draft' = saved work in progress (no PDF, not filed); 'final' = generated
-  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (e) { migrationNote(e); }
 
   try {
     db.prepare(`INSERT OR IGNORE INTO document_categories (name) VALUES ('Commercial Invoice')`).run();
@@ -1828,12 +1837,12 @@ export async function initializeDatabase() {
   // ── Customer / supplier details ─────────────────────────────────────────
   // VAT number and contact person, filled by hand or from their documents
   for (const table of ['customers', 'suppliers']) {
-    try { db.exec(`ALTER TABLE ${table} ADD COLUMN vat_number TEXT`); } catch (_) {}
-    try { db.exec(`ALTER TABLE ${table} ADD COLUMN contact_person TEXT`); } catch (_) {}
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN vat_number TEXT`); } catch (e) { migrationNote(e); }
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN contact_person TEXT`); } catch (e) { migrationNote(e); }
   }
   // The name a supplier record was first opened under from the Suppliers list,
   // so it is still found there after being renamed on its Details tab
-  try { db.exec(`ALTER TABLE suppliers ADD COLUMN opened_as TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE suppliers ADD COLUMN opened_as TEXT`); } catch (e) { migrationNote(e); }
   // What the AI read off a document, so a document is only ever read once
   db.exec(`
     CREATE TABLE IF NOT EXISTS party_extractions (
@@ -1845,11 +1854,11 @@ export async function initializeDatabase() {
 
   // ── Operation category ──────────────────────────────────────────────────
   // 'blending' or 'trading'; NULL for operations created before the choice existed.
-  try { db.exec(`ALTER TABLE operations ADD COLUMN category TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE operations ADD COLUMN category TEXT`); } catch (e) { migrationNote(e); }
   // New Operation → "Start from a previous operation": the operation it was copied from
-  try { db.exec(`ALTER TABLE operations ADD COLUMN duplicated_from INTEGER`); } catch (_) {}
+  try { db.exec(`ALTER TABLE operations ADD COLUMN duplicated_from INTEGER`); } catch (e) { migrationNote(e); }
   // A date the user sets on the operation; blank = the order date, else when it was created
-  try { db.exec(`ALTER TABLE operations ADD COLUMN operation_date TEXT`); } catch (_) {}
+  try { db.exec(`ALTER TABLE operations ADD COLUMN operation_date TEXT`); } catch (e) { migrationNote(e); }
 
   // ── Supplier purchase orders ────────────────────────────────────────────
   // Trading operations buy the customer's order from a supplier. Same shape and
@@ -1877,8 +1886,8 @@ export async function initializeDatabase() {
       FOREIGN KEY (created_by)   REFERENCES users(id)                ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_po_order ON purchase_orders(order_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_po_operation ON purchase_orders(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_po_order ON purchase_orders(order_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_po_operation ON purchase_orders(operation_id)`); } catch (e) { migrationNote(e); }
 
   try {
     db.prepare(`INSERT OR IGNORE INTO document_categories (name) VALUES ('Purchase Order')`).run();
@@ -1906,11 +1915,11 @@ export async function initializeDatabase() {
       FOREIGN KEY (created_by)   REFERENCES users(id)               ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pl_invoice ON packing_lists(invoice_document_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pl_operation ON packing_lists(operation_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pl_invoice ON packing_lists(invoice_document_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_pl_operation ON packing_lists(operation_id)`); } catch (e) { migrationNote(e); }
   // Draft until the BL is in, then final
-  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN finalized_at TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN status TEXT NOT NULL DEFAULT 'draft'`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN finalized_at TEXT`); } catch (e) { migrationNote(e); }
   // The final PDF is its own document: the (watermarked) draft stays filed beside it
   try {
     db.exec(`ALTER TABLE packing_lists ADD COLUMN final_file_path TEXT`);
@@ -2013,8 +2022,8 @@ export async function initializeDatabase() {
   `);
   // Several banks per entity (JSON list); the bank columns above always hold the
   // default one, which is what documents print
-  try { db.exec(`ALTER TABLE company_entities ADD COLUMN banks TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE company_entities ADD COLUMN default_bank INTEGER NOT NULL DEFAULT 0`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE company_entities ADD COLUMN banks TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE company_entities ADD COLUMN default_bank INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
   try {
     const count = (db.prepare('SELECT COUNT(*) as n FROM company_entities').get() as any).n;
     if (!count) {
@@ -2054,23 +2063,23 @@ export async function initializeDatabase() {
       FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_cdp_customer ON customer_document_profiles(customer_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_cdp_customer ON customer_document_profiles(customer_id)`); } catch (e) { migrationNote(e); }
 
   // The buyer entity as written on the scanned order — the surest way to tell
   // which of a customer's legal arms an order belongs to.
-  try { db.exec(`ALTER TABLE orders ADD COLUMN client_entity_name TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE orders ADD COLUMN client_tax_id TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN client_entity_name TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE orders ADD COLUMN client_tax_id TEXT`); } catch (e) { migrationNote(e); }
 
   // Which profile a document was drafted from, so regenerating never switches entity
-  try { db.exec(`ALTER TABLE order_confirmations ADD COLUMN profile_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE order_confirmations ADD COLUMN profile_id INTEGER`); } catch (e) { migrationNote(e); }
   // 'draft' = saved form only (no PDF, not filed); 'final' = generated and filed
-  try { db.exec(`ALTER TABLE order_confirmations ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE order_confirmations ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN status TEXT NOT NULL DEFAULT 'final'`); } catch (e) { migrationNote(e); }
   // Edits saved as a draft on top of an already generated document — the filed PDF stays as it was
   for (const table of ['invoice_documents', 'order_confirmations', 'purchase_orders']) {
-    try { db.exec(`ALTER TABLE ${table} ADD COLUMN draft_data TEXT`); } catch (_) { /* column may already exist */ }
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN draft_data TEXT`); } catch (e) { migrationNote(e); }
   }
-  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN profile_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN profile_id INTEGER`); } catch (e) { migrationNote(e); }
 
   // ── Repair FK references broken by an old rebuild migration ─────────────
   // `ALTER TABLE invoices RENAME TO invoices_old` also rewrites the FK clauses
@@ -2247,18 +2256,18 @@ export async function initializeDatabase() {
   `);
 
   // NCO samples: lines (the generators' source — an NCO has no order) and documents
-  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN items TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN items TEXT`); } catch (e) { migrationNote(e); }
   // Where the NCO stands (routes/non-commercial-operations.ts NCO_STATUSES)
-  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN status TEXT NOT NULL DEFAULT 'requested'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN status TEXT NOT NULL DEFAULT 'requested'`); } catch (e) { migrationNote(e); }
   // Shipping NCOs: where the goods go from and to (free text)
-  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ship_from TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ship_to TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ship_from TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ship_to TEXT`); } catch (e) { migrationNote(e); }
   // Shipping NCOs: a supplier typed freely instead of picked from the list
-  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN supplier_text TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN supplier_text TEXT`); } catch (e) { migrationNote(e); }
   // Shipping NCOs: what each end is — 'supplier' (ref = supplier id), 'entity' (ref = TripleW entity code) or
   // 'text' (typed); ship_from / ship_to hold the name
   for (const col of ['ship_from_kind', 'ship_from_ref', 'ship_to_kind', 'ship_to_ref']) {
-    try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ${col} TEXT`); } catch (_) { /* column may already exist */ }
+    try { db.exec(`ALTER TABLE non_commercial_operations ADD COLUMN ${col} TEXT`); } catch (e) { migrationNote(e); }
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS nco_documents (
@@ -2273,13 +2282,13 @@ export async function initializeDatabase() {
       FOREIGN KEY (category_id) REFERENCES document_categories(id) ON DELETE SET NULL
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_nco_docs_nco ON nco_documents(nco_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_nco_docs_nco ON nco_documents(nco_id)`); } catch (e) { migrationNote(e); }
   // Generated OC / invoice / PL for an NCO, filed under it (nco_document_id)
   for (const table of ['order_confirmations', 'invoice_documents', 'packing_lists', 'purchase_orders']) {
-    try { db.exec(`ALTER TABLE ${table} ADD COLUMN nco_id INTEGER`); } catch (_) { /* column may already exist */ }
-    try { db.exec(`ALTER TABLE ${table} ADD COLUMN nco_document_id INTEGER`); } catch (_) { /* column may already exist */ }
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN nco_id INTEGER`); } catch (e) { migrationNote(e); }
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN nco_document_id INTEGER`); } catch (e) { migrationNote(e); }
   }
-  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN final_nco_document_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE packing_lists ADD COLUMN final_nco_document_id INTEGER`); } catch (e) { migrationNote(e); }
 
   // Inventory → Documents: MSDS / product specification sheets / declarations,
   // each linked to any number of products (none = general, applies to all);
@@ -2337,7 +2346,7 @@ export async function initializeDatabase() {
     }
   }
   db.exec(productDocLinksSql);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_product_doc_links_product ON product_document_products(product_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_product_doc_links_product ON product_document_products(product_id)`); } catch (e) { migrationNote(e); }
 
   // The library's kind gains 'coa' (Inventory → Documents → COA). Rebuilt from
   // its own stored SQL so later-added columns survive; the links keep pointing
@@ -2481,10 +2490,10 @@ export async function initializeDatabase() {
       try { db.exec(`PRAGMA foreign_keys = ON`, true); } catch { /* ignore */ }
     }
   }
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_declarations_operation ON declarations(operation_id)`); } catch (_) {}
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_declarations_nco ON declarations(nco_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_declarations_operation ON declarations(operation_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_declarations_nco ON declarations(nco_id)`); } catch (e) { migrationNote(e); }
   // The generator also makes COAs: kind 'declaration' | 'coa'
-  try { db.exec(`ALTER TABLE declarations ADD COLUMN kind TEXT NOT NULL DEFAULT 'declaration'`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE declarations ADD COLUMN kind TEXT NOT NULL DEFAULT 'declaration'`); } catch (e) { migrationNote(e); }
 
   // Supplier → Documents: certificates, contracts, specs… kept on the supplier;
   // the General document tile on an operation / NCO copies them in
@@ -2502,7 +2511,7 @@ export async function initializeDatabase() {
       FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_supplier_docs_supplier ON supplier_documents(supplier_id)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_supplier_docs_supplier ON supplier_documents(supplier_id)`); } catch (e) { migrationNote(e); }
   // Archive: every file a user deleted or replaced, moved to uploads/archive (lib/archive.ts)
   db.exec(`
     CREATE TABLE IF NOT EXISTS archived_files (
@@ -2518,7 +2527,7 @@ export async function initializeDatabase() {
       deleted_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_archived_files_deleted ON archived_files(deleted_at)`); } catch (_) {}
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_archived_files_deleted ON archived_files(deleted_at)`); } catch (e) { migrationNote(e); }
   // TripleW Details → Account ownership documents: bank letters per entity, with what was read off them
   db.exec(`
     CREATE TABLE IF NOT EXISTS company_entity_documents (
@@ -2582,27 +2591,27 @@ export async function initializeDatabase() {
       FOREIGN KEY (to_id) REFERENCES technology_operations(id) ON DELETE CASCADE
     )
   `);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tech_expenses_to ON technology_expenses(to_id)`); } catch (_) {}
-  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN to_id INTEGER`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN technology_operation_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tech_expenses_to ON technology_expenses(to_id)`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoice_documents ADD COLUMN to_id INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN technology_operation_id INTEGER`); } catch (e) { migrationNote(e); }
   // "Amount settled": a short payment's remainder closed on purpose (bank fees, a deduction…) — not money received
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_amount REAL`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_note TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_at TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_by TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_amount REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_note TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_at TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN settled_by TEXT`); } catch (e) { migrationNote(e); }
   // A fresh database loses quantity_mt in the invoices CHECK rebuild above — add it back
-  try { db.exec(`ALTER TABLE invoices ADD COLUMN quantity_mt REAL`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE invoices ADD COLUMN quantity_mt REAL`); } catch (e) { migrationNote(e); }
 
   // Project expenses: supplier invoices (domain 'project') mirrored as technology operation expenses
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN to_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN to_id INTEGER`); } catch (e) { migrationNote(e); }
   // Supplier invoice PDF as a file in uploads/supplier-invoices (lib/demoPdf.ts) instead of base64 in embedded_pdf
-  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN pdf_file TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN demo_invoice_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE demo_invoices ADD COLUMN pdf_file TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN demo_invoice_id INTEGER`); } catch (e) { migrationNote(e); }
   // Admin / Employees / Consumables / Logistics … (lib/expenseCategories.ts)
-  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN expense_category TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN expense_category TEXT`); } catch (e) { migrationNote(e); }
   // An expense billed on an invoice not generated here (uploaded / linked customer invoice of the TO)
-  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN billed_invoice_id INTEGER`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tech_expenses_demo_invoice ON technology_expenses(demo_invoice_id)`); } catch (_) {}
+  try { db.exec(`ALTER TABLE technology_expenses ADD COLUMN billed_invoice_id INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_tech_expenses_demo_invoice ON technology_expenses(demo_invoice_id)`); } catch (e) { migrationNote(e); }
 
   // Purchase operations (PO<year><nnnn>): a purchase from a supplier, its PO + the supplier's documents (routes/purchase-operations.ts)
   db.exec(`
@@ -2634,19 +2643,19 @@ export async function initializeDatabase() {
       FOREIGN KEY (category_id) REFERENCES document_categories(id) ON DELETE SET NULL
     )
   `);
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN purchase_operation_id INTEGER`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN purchase_operation_document_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN purchase_operation_id INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN purchase_operation_document_id INTEGER`); } catch (e) { migrationNote(e); }
   // The customer order a purchase operation's PO was drafted from / compared with (no FK: deleting the order keeps the PO)
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN source_order_id INTEGER`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN source_order_id INTEGER`); } catch (e) { migrationNote(e); }
   // Supplier PO approval (lib/poApproval.ts): who needs it, admins' signatures, and each PO's approval state
-  try { db.exec(`ALTER TABLE users ADD COLUMN po_requires_approval INTEGER NOT NULL DEFAULT 0`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE users ADD COLUMN signature_file TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_status TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_requested_by INTEGER`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_requested_at TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approved_by INTEGER`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approved_at TEXT`); } catch (_) { /* column may already exist */ }
-  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_note TEXT`); } catch (_) { /* column may already exist */ }
+  try { db.exec(`ALTER TABLE users ADD COLUMN po_requires_approval INTEGER NOT NULL DEFAULT 0`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE users ADD COLUMN signature_file TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_status TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_requested_by INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_requested_at TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approved_by INTEGER`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approved_at TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE purchase_orders ADD COLUMN approval_note TEXT`); } catch (e) { migrationNote(e); }
 
   // Sign-in sessions (lib/sessions.ts): one row per signed-in browser, so a
   // logout ends the session on the server and "log out everywhere" can end all
@@ -2661,7 +2670,7 @@ export async function initializeDatabase() {
     user_agent TEXT,
     ip TEXT
   )`);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`); } catch (_) { /* exists */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`); } catch (e) { migrationNote(e); }
 
   // Security log (lib/securityLog.ts): sign-ins, failed codes, data downloads,
   // user / rights changes — who, what, when, from where (kept 2 years)
@@ -2677,7 +2686,7 @@ export async function initializeDatabase() {
   // Every exchange rate fetched (lib/fx.ts): a past date's rate never changes, and after a
   // restart with the services down the nearest saved rate is far better than none
   db.exec(`CREATE TABLE IF NOT EXISTS fx_rates (currency TEXT NOT NULL, date TEXT NOT NULL, rate REAL NOT NULL, fetched_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (currency, date))`);
-  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at)`); } catch (_) { /* exists */ }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at)`); } catch (e) { migrationNote(e); }
 
   // Referential integrity is only as good as the last migration — surface any
   // violation in the logs rather than letting it rot silently as it did before.

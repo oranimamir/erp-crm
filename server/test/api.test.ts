@@ -3,7 +3,12 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startServer, stopServer, TestServer } from './harness.js';
+
+const serverSrc = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 
 const year = new Date().getFullYear();
 
@@ -228,6 +233,30 @@ for (const engine of ['native', 'sqljs'] as const) {
       await s.start();
       const list = await s.json('/api/customers?search=Survivor');
       assert.equal(list.data.length, 1);
+    });
+
+    test('every GET address without an id answers without a server error (found in the code)', { timeout: 300_000 }, async () => {
+      const src = (f: string) => fs.readFileSync(path.join(serverSrc, f), 'utf8');
+      const index = src('index.ts');
+      const files = new Map<string, string>();
+      for (const m of index.matchAll(/^import (\w+)(?:, \{[^}]*\})? from '\.\/routes\/([\w-]+)\.js';/gm)) files.set(m[1], m[2]);
+      const urls: string[] = [];
+      for (const m of index.matchAll(/app\.use\('(\/api[\w/-]*)', authenticateToken, (\w+)\)/g)) {
+        const file = files.get(m[2]);
+        if (!file) continue;
+        for (const r of src(`routes/${file}.ts`).matchAll(/router\.get\('([^']*)'/g)) {
+          if (r[1].includes(':') || r[1].includes('*')) continue;
+          urls.push(m[1] + (r[1] === '/' ? '' : r[1]));
+        }
+      }
+      assert.ok(urls.length > 100, `only ${urls.length} addresses found — has index.ts changed shape?`);
+      const failed: string[] = [];
+      for (const u of [...new Set(urls)]) {
+        const r = await s.get(u);
+        if (r.status >= 500) failed.push(`${u} → ${r.status} ${(await r.text()).slice(0, 120)}`);
+        else await r.arrayBuffer();
+      }
+      assert.deepEqual(failed, []);
     });
 
     test('every list page answers without a server error', async () => {

@@ -193,9 +193,11 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Initialize database
+// Initialize database (the time each startup stage takes is logged, so a slow one shows in the deploy log)
+const bootAt = Date.now();
 await initializeDatabase();
 db.startPeriodicSave();
+const dbReadyAt = Date.now();
 
 // Operations invoiced before estimates were derived automatically still have an
 // empty payment date; fill those in once so the cash-flow forecasts see them.
@@ -448,6 +450,7 @@ app.get('*', (_req, res) => {
 
 const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
+  console.log(`[startup] ready in ${((Date.now() - bootAt) / 1000).toFixed(1)} s — database ${((dbReadyAt - bootAt) / 1000).toFixed(1)} s, startup repairs ${((Date.now() - dbReadyAt) / 1000).toFixed(1)} s`);
   // Generated invoices from before they were filed alongside recorded invoices
   backfillRecordedInvoices()
     .then(() => backfillPackingListFiling())
