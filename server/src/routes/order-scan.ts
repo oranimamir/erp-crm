@@ -31,7 +31,8 @@ function getMediaType(originalname: string): 'image/jpeg' | 'image/png' | 'image
   return 'image/jpeg';
 }
 
-const S = (d?: string) => ({ type: ['string', 'null'], ...(d ? { description: d } : {}) });
+// Plain types only (blank "" / 0 = not printed): structured output allows at most 16 nullable fields
+const S = (d?: string) => ({ type: 'string', ...(d ? { description: d } : {}) });
 const ORDER_SCHEMA = {
   type: 'object',
   required: ['operation_number', 'order_number', 'customer_or_supplier_name', 'customer_entity_name', 'customer_tax_id',
@@ -57,9 +58,9 @@ const ORDER_SCHEMA = {
         properties: {
           product_name: { type: 'string', description: 'The TripleW catalogue / trade name if printed (e.g. "Circulac - LACLF88" → "Circulac LF88"), else the product as written' },
           client_product_name: S("The buyer's own product name as written, if different"),
-          quantity: { type: ['number', 'null'], description: 'Total quantity of the line in the unit below' },
+          quantity: { type: 'number', description: 'Total quantity of the line in the unit below (0 if not printed)' },
           unit: { type: 'string', enum: ['tons', 'kg', 'lbs'], description: 'tons = metric tons; lb / lbs → lbs' },
-          unit_price: { type: ['number', 'null'], description: 'Price per that unit' },
+          unit_price: { type: 'number', description: 'Price per that unit (0 if not printed)' },
           currency: S('USD or EUR'),
           packaging: S('e.g. 16 x 2640 lb IBC, 25 kg bags, bulk'),
         },
@@ -73,6 +74,7 @@ const ORDER_INSTRUCTIONS = `You read purchase orders and sales orders sent to Tr
 - Every product line is an item. Quantity = the line's total quantity (not the number of packages); unit from the unit of measure (lb → lbs, kg → kg, MT / t → tons); unit_price = the price per that unit (e.g. "0.80/lb" → 0.80).
 - European number format is common: "1.234,56" = 1234.56.
 - Freight / transport lines are not items.
+- A field that is not printed is an empty string (numbers: 0).
 - Copy dates as YYYY-MM-DD (US orders write M/D/YY: 7/18/25 = 2025-07-18).`;
 
 async function extractWithClaude(file: Express.Multer.File): Promise<Record<string, any>> {
