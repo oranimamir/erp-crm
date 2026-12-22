@@ -197,10 +197,16 @@ export default function OperationFormPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromParam, entities.length]);
 
-  const setItem = (index: number, field: 'quantity' | 'unit_price', value: string) =>
+  const setItem = (index: number, field: 'quantity' | 'unit_price' | 'description' | 'unit' | 'currency', value: string) =>
     setOrder(prev => (prev ? { ...prev, items: prev.items.map((it, i) => (i === index ? { ...it, [field]: value as any } : it)) } : prev));
   const removeItem = (index: number) =>
     setOrder(prev => (prev ? { ...prev, items: prev.items.filter((_, i) => i !== index) } : prev));
+  // A line typed by hand (nothing read off the document, or a line it missed)
+  const addItem = () =>
+    setOrder(prev => (prev ? { ...prev, items: [...prev.items, {
+      description: '', client_product_name: null, quantity: 0, unit: prev.items[0]?.unit || 'tons',
+      currency: prev.items[0]?.currency || 'USD', unit_price: 0, packaging: null,
+    }] } : prev));
 
   // ── Upload + scan the client's order ──────────────────────────────────
   const handleFile = async (file: File | null) => {
@@ -247,7 +253,11 @@ export default function OperationFormPage() {
           ? { partyType: 'supplier', supplier_id: String(data.supplier_id) } : {}),
       }));
 
-      if (data.customer_or_supplier_name && !data.customer_id && !data.supplier_id) {
+      if (data.scan_error) {
+        addToast(`${data.scan_error} — the order file is attached; fill in the order number and add the product lines by hand.`, 'info');
+      } else if (!Array.isArray(data.items) || !data.items.length) {
+        addToast('No product lines were read from the order — add them by hand below.', 'info');
+      } else if (data.customer_or_supplier_name && !data.customer_id && !data.supplier_id) {
         addToast(`"${data.customer_or_supplier_name}" is not in your customer list — pick the party below.`, 'info');
       } else {
         addToast('Order read from the document — please review before creating', 'success');
@@ -290,7 +300,8 @@ export default function OperationFormPage() {
     if (order) {
       if (!order.order_number.trim()) { addToast(order.copiedFrom ? "Enter the client's new order number" : 'Order number is required', 'error'); return; }
       if (!partyId) { addToast('Select the customer or supplier the order belongs to', 'error'); return; }
-      if (!order.items.length) { addToast('No products were read from the order — add the order from the operation page instead', 'error'); return; }
+      if (!order.items.length) { addToast('Add at least one product line to the order', 'error'); return; }
+      if (order.items.some(it => !String(it.description || '').trim())) { addToast('Every order line needs a product name', 'error'); return; }
     }
 
     setSaving(true);
@@ -540,16 +551,23 @@ export default function OperationFormPage() {
                                     <button type="button" onClick={() => removeItem(i)} title="Remove this line"
                                       className="p-0.5 rounded text-gray-300 hover:text-red-600"><X size={13} /></button>
                                   )}
-                                  {item.description || '—'}
+                                  <input value={item.description} onChange={e => setItem(i, 'description', e.target.value)} placeholder="Product"
+                                    className="min-w-0 flex-1 rounded border border-gray-200 px-1.5 py-0.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />
                                 </span>
                               </td>
                               <td className="px-3 py-2 text-right text-gray-600 whitespace-nowrap">
                                 <input type="number" step="any" value={item.quantity} onChange={e => setItem(i, 'quantity', e.target.value)}
-                                  className="w-24 rounded border border-gray-200 px-1.5 py-0.5 text-right text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" /> {item.unit}
+                                  className="w-24 rounded border border-gray-200 px-1.5 py-0.5 text-right text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />{' '}
+                                <select value={item.unit} onChange={e => setItem(i, 'unit', e.target.value)} className="rounded border border-gray-200 px-1 py-0.5 text-xs">
+                                  {['tons', 'kg', 'lbs'].map(u => <option key={u} value={u}>{u}</option>)}
+                                </select>
                               </td>
                               <td className="px-3 py-2 text-right text-gray-600 whitespace-nowrap">
                                 <input type="number" step="any" value={item.unit_price} onChange={e => setItem(i, 'unit_price', e.target.value)}
-                                  className="w-24 rounded border border-gray-200 px-1.5 py-0.5 text-right text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" /> {item.currency}
+                                  className="w-24 rounded border border-gray-200 px-1.5 py-0.5 text-right text-sm focus:outline-none focus:ring-2 focus:ring-primary-500" />{' '}
+                                <select value={item.currency} onChange={e => setItem(i, 'currency', e.target.value)} className="rounded border border-gray-200 px-1 py-0.5 text-xs">
+                                  {[...new Set([item.currency || 'USD', 'USD', 'EUR'])].map(c => <option key={c} value={c}>{c}</option>)}
+                                </select>
                               </td>
                               <td className="px-3 py-2 text-right font-medium text-gray-900">
                                 {((Number(item.quantity) || 0) * (Number(item.unit_price) || 0)).toLocaleString('en-US', { maximumFractionDigits: 2 })} {item.currency}
@@ -559,7 +577,10 @@ export default function OperationFormPage() {
                         </tbody>
                         <tfoot className="bg-gray-50">
                           <tr>
-                            <td colSpan={3} className="px-3 py-2 text-right font-semibold text-gray-700">Total</td>
+                            <td className="px-3 py-2">
+                              <button type="button" onClick={addItem} className="text-xs font-medium text-primary-600 hover:text-primary-700">+ Add line</button>
+                            </td>
+                            <td colSpan={2} className="px-3 py-2 text-right font-semibold text-gray-700">Total</td>
                             <td className="px-3 py-2 text-right font-bold text-gray-900">
                               {itemsTotal.toLocaleString('en-US', { maximumFractionDigits: 2 })} {itemsCurrency}
                             </td>
@@ -568,9 +589,10 @@ export default function OperationFormPage() {
                       </table>
                     </div>
                   ) : (
-                    <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      No products were read from this document. Create the operation, then add the order from its page.
-                    </p>
+                    <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                      <span>No product lines were read from this document — add them by hand.</span>
+                      <button type="button" onClick={addItem} className="px-3 py-1 rounded-lg bg-white border border-amber-300 text-amber-800 text-xs font-medium hover:bg-amber-100">+ Add a product line</button>
+                    </div>
                   )}
 
                   {(order.inco_terms || order.destination || order.delivery_date || order.payment_terms) && (

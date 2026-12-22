@@ -1,3 +1,4 @@
+import { MODELS } from '../lib/supplierInvoiceReader.js';
 import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import Anthropic from '@anthropic-ai/sdk';
@@ -72,7 +73,7 @@ async function extractWithClaude(file: Express.Multer.File): Promise<Record<stri
     }
 
     response = await client.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
+      model: MODELS['sonnet-pdf'],
       max_tokens: 1024,
       messages: [
         {
@@ -86,7 +87,7 @@ async function extractWithClaude(file: Express.Multer.File): Promise<Record<stri
     const mediaType = getMediaType(file.originalname);
 
     response = await client.messages.create({
-      model: 'claude-sonnet-4-5-20250929',
+      model: MODELS['sonnet-pdf'],
       max_tokens: 1024,
       messages: [
         {
