@@ -94,7 +94,20 @@ async function extractWithClaude(file: Express.Multer.File): Promise<Record<stri
         output_config: { format: { type: 'json_schema', schema: strictSchema(ORDER_SCHEMA) } },
         messages: [{ role: 'user', content }] };
   assertAiBudget(0.05);
-  const res: any = await new Anthropic().messages.create(params);
+  const client = new Anthropic();
+  let res: any;
+  try {
+    res = await client.messages.create(params);
+  } catch (e: any) {
+    // The service refused the structured request (400) — ask again for plain JSON, so the order is still read
+    if (e?.status !== 400) throw e;
+    console.warn('[order-scan] structured reading refused, retrying as plain JSON:', String(e?.message || e).slice(0, 200));
+    res = await client.messages.create({
+      model, max_tokens: 3000,
+      system: `${ORDER_INSTRUCTIONS}\nAnswer with ONLY one JSON object (no text around it) with these keys: ${JSON.stringify(Object.keys(ORDER_SCHEMA.properties))}; items = array of {product_name, client_product_name, quantity, unit ("tons" | "kg" | "lbs"), unit_price, currency, packaging}.`,
+      messages: [{ role: 'user', content }],
+    });
+  }
   logUsage('order read', 'sonnet-pdf', res.usage, false);
   const json = replyJson(res);
   if (!json || typeof json !== 'object') throw new Error('the reading could not be used');
