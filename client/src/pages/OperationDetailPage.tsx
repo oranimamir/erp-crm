@@ -27,6 +27,7 @@ import Modal from '../components/ui/Modal';
 import OperationDateEdit from '../components/OperationDateEdit';
 import ProformaInvoicesCard from '../components/ProformaInvoicesCard';
 import WireEditModal, { type EditableWire } from '../components/WireEditModal';
+import WireSplitModal, { WireSplitNote } from '../components/WireSplitModal';
 import OrderFormPage from './OrderFormPage';
 import InvoiceFormPage from './InvoiceFormPage';
 import { missingRequired, sortForSending, docNumber, DOC_ACCEPT } from '../lib/operationDocs';
@@ -85,6 +86,9 @@ interface WireTransfer {
   file_path?: string;
   file_name?: string;
   created_at: string;
+  split_with?: Array<{ invoice_id: number; invoice_number: string }>;
+  split_total?: number | null;
+  same_payment_on?: Array<{ invoice_id: number; invoice_number: string }>;
 }
 
 interface Operation {
@@ -309,7 +313,12 @@ export default function OperationDetailPage() {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       const msg = wireUploadMessage(wire, alreadyPaid ? 'Wire transfer added to invoice' : 'Wire transfer uploaded — invoice marked as Paid');
-      addToast(msg.text, msg.partial ? 'info' : 'success');
+      // More than this invoice owed: it looks like it pays other invoices too → offer the split
+      const others = (wire.split_suggestion?.invoices || []).filter((i: any) => i.invoice_id !== invoiceId);
+      if (others.length) {
+        addToast(`This payment is more than the invoice — it looks like it also pays ${others.map((i: any) => i.invoice_number).join(', ')}. Check the split.`, 'info');
+        setSplitWire({ invoiceId, wireId: wire.id });
+      } else addToast(msg.text, msg.partial ? 'info' : 'success');
       setWireUploadInvoiceId(null);
       setWireBankRef('');
       setWirePaymentDate(todayISO());
@@ -500,6 +509,7 @@ export default function OperationDetailPage() {
   }
 
   const [editWire, setEditWire] = useState<EditableWire | null>(null);
+  const [splitWire, setSplitWire] = useState<{ invoiceId: number; wireId: number } | null>(null);
 
   async function handleDeleteWire(invoiceId: number, transferId: number) {
     if (!confirm('Remove this wire transfer? The invoice will revert to Sent if no other wires remain.')) return;
@@ -1142,7 +1152,10 @@ export default function OperationDetailPage() {
             <tbody className="divide-y divide-gray-100">
               {operation.wire_transfers.map(wt => (
                 <tr key={wt.id} className="hover:bg-gray-50">
-                  <td className="px-5 py-2.5 font-medium text-primary-700">{wt.invoice_number}</td>
+                  <td className="px-5 py-2.5 font-medium text-primary-700">
+                    {wt.invoice_number}
+                    <div className="font-normal"><WireSplitNote wire={wt} onSplit={() => setSplitWire({ invoiceId: wt.invoice_id, wireId: wt.id })} /></div>
+                  </td>
                   <td className="px-4 py-2.5 text-right font-medium text-gray-900">
                     {(() => {
                       const cur = (wt.currency || operation.invoices.find(i => i.id === wt.invoice_id)?.currency || 'USD').toUpperCase();
@@ -1183,6 +1196,13 @@ export default function OperationDetailPage() {
                         <Pencil size={13} />
                       </button>
                       <button
+                        onClick={() => setSplitWire({ invoiceId: wt.invoice_id, wireId: wt.id })}
+                        className="p-0.5 text-xs text-gray-400 hover:text-purple-600"
+                        title="This payment also pays other invoices — split it"
+                      >
+                        <Link2 size={13} />
+                      </button>
+                      <button
                         onClick={() => handleDeleteWire(wt.invoice_id, wt.id)}
                         className="p-0.5 text-xs text-gray-400 hover:text-red-600"
                         title="Remove wire transfer"
@@ -1203,6 +1223,7 @@ export default function OperationDetailPage() {
           />
         </div>
       )}
+      <WireSplitModal target={splitWire} onClose={() => setSplitWire(null)} onSaved={fetchOperation} />
 
       {/* ── Shipping documents checklist ───────────────────────────────────── */}
       <RequiredDocuments

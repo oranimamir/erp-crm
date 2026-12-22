@@ -8,6 +8,7 @@ import { getEurRate, getEurRateOrNull } from '../lib/fx.js';
 import { notifyAdmin } from '../lib/notify.js';
 import { resolveCountry } from '../lib/portCountry.js';
 import { scoreCandidate } from '../lib/wireMatch.js';
+import { withSplitInfo, archiveWireFileIfUnused, openItemsForCustomer, suggestSplit } from '../lib/wireSplit.js';
 import { entityFromOperationNumber, entityProfile, isEntityCode } from '../lib/companyEntity.js';
 import { sendDocumentsEmail, withSizes } from '../lib/documentMail.js';
 import { uploadOperationDoc } from '../middleware/upload.js';
@@ -457,7 +458,22 @@ router.post('/wire-match', async (req: Request, res: Response) => {
   // Auto-select only when the top candidate is both strong and clearly ahead.
   const confident = !!best && best.score >= 60 && (candidates[1] ? best.score - candidates[1].score >= 15 : true);
 
-  res.json({ candidates, confident });
+  // One payment for several invoices of one customer? (named on the proof, or their balances add up to it)
+  let split = null;
+  if (amount != null && currency) {
+    try {
+      const eurUnit = currency === 'EUR' ? 1 : (amountEur != null && amount ? amountEur / amount : null);
+      const named = new Set(scored.filter(c => c.ref_match).map(c => Number(c.invoice_id)));
+      const strongCustomers = [...new Set(scored.filter(c => c.score >= 30 && (c.name_match || c.ref_match)).map(c => rows.find(r => r.invoice_id === c.invoice_id)?.customer_id).filter((x: any) => x != null))].slice(0, 3);
+      const items = strongCustomers.flatMap((cid: any) => openItemsForCustomer(Number(cid), currency, eurUnit))
+        .map(i => ({ ...i, ref_match: named.has(i.invoice_id) }));
+      split = suggestSplit(items, amount, currency);
+      // One invoice that fits the payment on its own beats a split guessed from amounts alone
+      if (split && confident && !split.invoices.some(i => i.ref_match) && best?.amount_match) split = null;
+    } catch (err) { console.warn('[wire-match] split suggestion failed:', (err as any)?.message || err); }
+  }
+
+  res.json({ candidates, confident, split });
 });
 
 // Manual fallback: free-text search over every operation invoice, so a wire can
@@ -822,9 +838,9 @@ router.get('/:id', (req: Request, res: Response) => {
     JOIN invoices i ON wt.invoice_id = i.id
     WHERE i.operation_id = ?
     ORDER BY wt.created_at DESC
-  `).all(Number(req.params.id));
+  `).all(Number(req.params.id)) as any[];
 
-  res.json({ ...operation, documents: withSizes(documents as any[]), invoices: withBalances(invoices as any[]), order_items: orderItems, wire_transfers,
+  res.json({ ...operation, documents: withSizes(documents as any[]), invoices: withBalances(invoices as any[]), order_items: orderItems, wire_transfers: withSplitInfo(wire_transfers),
     generated_drafts: draftsForOperation(operation.id) });
 });
 
@@ -1102,8 +1118,9 @@ router.delete('/:id', (req: Request, res: Response) => {
   const invoices = db.prepare('SELECT id, invoice_number, file_path, file_name FROM invoices WHERE operation_id = ?').all(op.id) as any[];
   for (const inv of invoices) {
     const transfers = db.prepare('SELECT id, file_path, file_name FROM wire_transfers WHERE invoice_id = ?').all(inv.id) as any[];
-    for (const t of transfers) unlinkSafe('wire-transfers', t.file_path, t.file_name, `Wire transfer for ${inv.invoice_number}`);
     db.prepare('DELETE FROM wire_transfers WHERE invoice_id = ?').run(inv.id);
+    // (a payment split with an invoice of another operation keeps its proof there)
+    for (const t of transfers) archiveWireFileIfUnused(t.file_path, { section: 'Operations', context: contextOf(op.operation_number, `Wire transfer for ${inv.invoice_number}`, '(operation deleted)'), fileName: t.file_name }, archivedBy(req));
     unlinkSafe('invoices', inv.file_path, inv.file_name, `Invoice ${inv.invoice_number}`);
     db.prepare('DELETE FROM invoices WHERE id = ?').run(inv.id);
   }

@@ -17,6 +17,7 @@ import { todayISO } from '../lib/today.js';
 import { sendPaymentReceivedEmail } from '../lib/paymentEmail.js';
 import { computeTotals, lotsOf, type DocumentData } from '../lib/document-pdf.js';
 import { balancesFor, withBalances } from '../lib/invoiceBalance.js';
+import { archiveWireFileIfUnused, markPaidByWire, withPaidTogether, withSplitInfo, newSplitGroup, openItemsForCustomer, suggestSplit, allocate } from '../lib/wireSplit.js';
 import { ensureAmountCheckTable, amountCheckOverview, startAmountCheck, applyAmountCheck, keepAmountCheck } from '../lib/invoiceAmountCheck.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -140,7 +141,7 @@ router.get('/', (req: Request, res: Response) => {
   totals.by_currency = [...per.entries()].map(([currency, amount]) => ({ currency, amount: round(amount) })).sort((a, b) => b.amount - a.amount);
   for (const k of ['eur', 'paid_eur', 'unpaid_eur', 'outstanding_eur'] as const) totals[k] = round(totals[k]);
 
-  res.json({ data: withBalances(invoices as any[]), total, page, limit, totalPages: Math.ceil(total / limit), totals });
+  res.json({ data: withPaidTogether(withBalances(invoices as any[])), total, page, limit, totalPages: Math.ceil(total / limit), totals });
 });
 
 /** Quantity in metric tons, or null when the unit is not a weight. */
@@ -459,9 +460,9 @@ router.get('/:id', (req: Request, res: Response) => {
     SELECT wt.*, u.display_name as approved_by_name
     FROM wire_transfers wt LEFT JOIN users u ON wt.approved_by = u.id
     WHERE wt.invoice_id = ? ORDER BY wt.created_at DESC
-  `).all(invoiceId);
+  `).all(invoiceId) as any[];
 
-  res.json({ ...invoice, ...(balancesFor([invoice]).get(invoice.id) || {}), payments, status_history: history, wire_transfers });
+  res.json({ ...invoice, ...(balancesFor([invoice]).get(invoice.id) || {}), payments, status_history: history, wire_transfers: withSplitInfo(wire_transfers) });
 });
 
 router.post('/', uploadInvoice.single('file'), async (req: Request, res: Response) => {
@@ -656,16 +657,15 @@ router.delete('/:id', (req: Request, res: Response) => {
   // wire_transfers reference this invoice with ON DELETE RESTRICT, so they must
   // go first — and their proof files with them, which no cascade could remove.
   const transfers = db.prepare('SELECT id, file_path, file_name FROM wire_transfers WHERE invoice_id = ?').all(req.params.id) as any[];
+  db.prepare('DELETE FROM wire_transfers WHERE invoice_id = ?').run(req.params.id);
+  // (a payment split with other invoices keeps its proof for them)
   for (const wt of transfers) {
-    if (wt.file_path) {
-      try {
-        archiveStored('wire-transfers', wt.file_path, { section: 'Wire transfers', context: `Wire transfer for invoice ${existing.invoice_number} (invoice deleted)`, fileName: wt.file_name }, archivedBy(req));
-      } catch (err) {
-        console.warn('[invoices] Failed to delete wire transfer file:', err);
-      }
+    try {
+      archiveWireFileIfUnused(wt.file_path, { section: 'Wire transfers', context: `Wire transfer for invoice ${existing.invoice_number} (invoice deleted)`, fileName: wt.file_name }, archivedBy(req));
+    } catch (err) {
+      console.warn('[invoices] Failed to delete wire transfer file:', err);
     }
   }
-  db.prepare('DELETE FROM wire_transfers WHERE invoice_id = ?').run(req.params.id);
 
   // status_history has no FK, so its rows would linger after the invoice is gone
   try { db.prepare(`DELETE FROM status_history WHERE entity_type = 'invoice' AND entity_id = ?`).run(req.params.id); } catch { /* best effort */ }
@@ -673,6 +673,211 @@ router.delete('/:id', (req: Request, res: Response) => {
   refreshEstimatedPaymentDate(db, existing.operation_id);
   notifyAdmin({ action: 'deleted', entity: 'Invoice', label: existing.invoice_number, performedBy: req.user?.display_name || 'Unknown', performedById: req.user?.userId });
   res.json({ message: 'Invoice deleted' });
+});
+
+// ── One payment over several invoices (split wire) ────────────────────────────
+
+async function eurPerUnit(currency: string, date: string | null): Promise<number | null> {
+  if (currency === 'EUR') return 1;
+  return getEurRateOrNull(currency, date || todayISO());
+}
+
+/** After a single upload: a payment larger than what this invoice owed may cover other open invoices of the customer. */
+async function splitSuggestionForWire(wireId: number) {
+  try {
+    const w = db.prepare(`SELECT wt.*, i.customer_id, UPPER(COALESCE(i.currency, 'USD')) AS inv_currency FROM wire_transfers wt JOIN invoices i ON i.id = wt.invoice_id WHERE wt.id = ?`).get(wireId) as any;
+    if (!w || w.split_group || w.customer_id == null) return null;
+    const cur = String(w.currency || w.inv_currency).toUpperCase();
+    const items = openItemsForCustomer(w.customer_id, cur, await eurPerUnit(cur, w.transfer_date), [w.id]);
+    const own = items.find(i => i.invoice_id === w.invoice_id);
+    if (!own || own.due_in_wire == null || Number(w.amount) <= own.due_in_wire * 1.02 + 1) return null;
+    return suggestSplit(items, Number(w.amount), cur, { mustInclude: w.invoice_id });
+  } catch (err) {
+    console.warn('[wire-split] suggestion failed:', (err as any)?.message || err);
+    return null;
+  }
+}
+
+const parseAllocations = (raw: any): Array<{ invoice_id: number; amount: number }> | string => {
+  let list = raw;
+  if (typeof raw === 'string') { try { list = JSON.parse(raw); } catch { return 'Allocations could not be read'; } }
+  if (!Array.isArray(list)) return 'Allocations missing';
+  const out: Array<{ invoice_id: number; amount: number }> = [];
+  for (const a of list) {
+    const id = Number(a?.invoice_id); const amount = Math.round(Number(a?.amount) * 100) / 100;
+    if (!Number.isInteger(id) || id <= 0) return 'Unknown invoice';
+    if (!Number.isFinite(amount) || amount <= 0) return 'Every invoice needs an amount above 0';
+    if (out.some(o => o.invoice_id === id)) return 'An invoice is listed twice';
+    out.push({ invoice_id: id, amount });
+  }
+  if (out.length < 2) return 'Pick at least two invoices to split a payment';
+  if (out.length > 30) return 'At most 30 invoices';
+  return out;
+};
+
+function loadSplitInvoices(allocs: Array<{ invoice_id: number }>): any[] | string {
+  const rows = allocs.map(a => db.prepare('SELECT * FROM invoices WHERE id = ?').get(a.invoice_id) as any);
+  if (rows.some(r => !r)) return 'Invoice not found';
+  if (rows.some(r => r.type !== 'customer' || r.status === 'cancelled')) return 'Only customer invoices that are not cancelled can share a payment';
+  const customers = new Set(rows.map(r => r.customer_id ?? null));
+  if (customers.size > 1) return 'The invoices belong to different customers';
+  return rows;
+}
+
+const money2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/**
+ * POST /wire-split (multipart: file, allocations JSON [{invoice_id, amount}], currency, payment_date, bank_reference)
+ * Records ONE payment over several invoices: one proof file, one wire row per invoice with its share.
+ */
+router.post('/wire-split', uploadWireTransfer.single('file'), async (req: Request, res: Response) => {
+  const allocs = parseAllocations(req.body?.allocations);
+  if (typeof allocs === 'string') { res.status(400).json({ error: allocs }); return; }
+  const invoices = loadSplitInvoices(allocs);
+  if (typeof invoices === 'string') { res.status(400).json({ error: invoices }); return; }
+  const payment_date = req.body.payment_date || req.body.transfer_date || todayISO();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(payment_date)) { res.status(400).json({ error: 'Date must be YYYY-MM-DD' }); return; }
+  const currency = String(req.body.currency || invoices[0].currency || 'USD').toUpperCase().slice(0, 3);
+  const bank_reference = req.body.bank_reference ? String(req.body.bank_reference).slice(0, 200) : null;
+  const file_path = req.file ? req.file.filename : null;
+  const file_name = req.file ? req.file.originalname : null;
+  const group = newSplitGroup();
+  const total = Math.round(allocs.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+  try {
+    const eur = await Promise.all(invoices.map((inv, k) => wireEur(inv, allocs[k].amount, currency, payment_date)));
+    db.transaction(() => {
+      invoices.forEach((inv, k) => {
+        db.prepare(`INSERT INTO wire_transfers (invoice_id, amount, transfer_date, bank_reference, fx_rate, eur_amount, status, file_path, file_name, currency, split_group, split_total)
+          VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)`)
+          .run(inv.id, allocs[k].amount, payment_date, bank_reference, eur[k].fx_rate, eur[k].eur_amount, file_path, file_name, currency, group, total);
+        markPaidByWire(inv, payment_date, req.user!.userId, `Paid via wire transfer shared with ${invoices.filter(o => o.id !== inv.id).map(o => o.invoice_number).join(', ')}`);
+      });
+    })();
+    db.saveToDisk();
+    const balances = balancesFor(invoices);
+    const numbers = invoices.map(i => i.invoice_number);
+    for (const inv of invoices) {
+      const left = balances.get(Number(inv.id))?.outstanding;
+      notifyAdmin({ action: 'status changed', entity: 'Invoice', label: inv.invoice_number,
+        performedBy: req.user?.display_name || 'Unknown', performedById: req.user?.userId,
+        detail: `Paid together with ${numbers.filter(n => n !== inv.invoice_number).join(', ')} (one wire transfer)` + (left ? ` — ${money2(left)} ${String(inv.currency || 'USD').toUpperCase()} still outstanding` : '') });
+    }
+    const info = db.prepare(`SELECT c.name AS customer_name FROM customers c WHERE c.id = ?`).get(invoices[0].customer_id) as any;
+    const ops = invoices.map(i => i.operation_id).filter(Boolean);
+    const opRows = ops.length ? db.prepare(`SELECT id, operation_number FROM operations WHERE id IN (${ops.map(() => '?').join(',')})`).all(...ops) as any[] : [];
+    void sendPaymentReceivedEmail({
+      customerName: info?.customer_name || null,
+      invoiceNumber: numbers.join(' + '),
+      operationNumber: [...new Set(opRows.map(o => o.operation_number))].join(', ') || null,
+      operationId: opRows.length === 1 ? opRows[0].id : null,
+      amount: total, currency, eurAmount: eur.every(e => e.eur_amount != null) ? eur.reduce((s, e) => s + (e.eur_amount || 0), 0) : null,
+      paymentDate: payment_date, bankReference: bank_reference, recordedBy: req.user?.display_name || null,
+      wireFilePath: file_path, wireFileName: file_name,
+    });
+    res.status(201).json({
+      split_group: group, total, currency,
+      invoices: invoices.map((inv, k) => ({ invoice_id: inv.id, invoice_number: inv.invoice_number, amount: allocs[k].amount, outstanding: balances.get(Number(inv.id))?.outstanding ?? null, currency: String(inv.currency || 'USD').toUpperCase() })),
+    });
+  } catch (err: any) {
+    console.error('[wire-split] Upload failed:', err);
+    res.status(500).json({ error: err.message || 'Failed to record the payment' });
+  }
+});
+
+/** Wires on other invoices of the same customer with this wire's date, currency and amount, not split — the same payment recorded twice. */
+function samePaymentTwins(w: any): any[] {
+  return db.prepare(`SELECT w2.* FROM wire_transfers w2
+    JOIN invoices i1 ON i1.id = ? JOIN invoices i2 ON i2.id = w2.invoice_id
+    WHERE w2.id != ? AND w2.invoice_id != ? AND w2.split_group IS NULL AND w2.transfer_date = ?
+      AND ABS(w2.amount - ?) < 0.01 AND UPPER(COALESCE(w2.currency, '')) = UPPER(COALESCE(?, ''))
+      AND i2.status != 'cancelled' AND COALESCE(i2.customer_id, -1) = COALESCE(i1.customer_id, -2)`)
+    .all(w.invoice_id, w.id, w.invoice_id, w.transfer_date, w.amount, w.currency) as any[];
+}
+
+/** GET /:id/wire-transfers/:transferId/split-options — the customer's invoices this payment could be split over, with a suggestion. */
+router.get('/:id/wire-transfers/:transferId/split-options', async (req: Request, res: Response) => {
+  const w = db.prepare(`SELECT wt.*, i.customer_id, i.invoice_number, UPPER(COALESCE(i.currency, 'USD')) AS inv_currency
+    FROM wire_transfers wt JOIN invoices i ON i.id = wt.invoice_id WHERE wt.id = ? AND wt.invoice_id = ?`).get(req.params.transferId, req.params.id) as any;
+  if (!w) { res.status(404).json({ error: 'Wire transfer not found' }); return; }
+  const currency = String(w.currency || w.inv_currency).toUpperCase();
+  const group = w.split_group ? db.prepare('SELECT * FROM wire_transfers WHERE split_group = ?').all(w.split_group) as any[] : [];
+  const twins = w.split_group ? [] : samePaymentTwins(w);
+  const ignore = [w.id, ...group.map(g => g.id), ...twins.map(t => t.id)];
+  const total = w.split_group ? Number(w.split_total ?? group.reduce((s, g) => s + Number(g.amount || 0), 0)) : Number(w.amount);
+  const items = openItemsForCustomer(w.customer_id, currency, await eurPerUnit(currency, w.transfer_date), ignore);
+  const linked = new Set([w.invoice_id, ...group.map(g => g.invoice_id), ...twins.map(t => t.invoice_id)]);
+  let chosen: Map<number, number>;
+  let reason: string;
+  if (group.length) {
+    chosen = new Map(group.map(g => [Number(g.invoice_id), Number(g.amount)]));
+    reason = 'how the payment is split now';
+  } else if (twins.length) {
+    const pick = items.filter(i => linked.has(i.invoice_id));
+    const a = allocate(pick, total, currency, true, `the same payment is recorded on ${pick.length} invoices`);
+    chosen = new Map(a.invoices.map(i => [i.invoice_id, i.amount]));
+    reason = a.reason;
+  } else {
+    const s = suggestSplit(items, total, currency, { mustInclude: w.invoice_id });
+    chosen = new Map((s?.invoices || []).map(i => [i.invoice_id, i.amount]));
+    reason = s?.reason || '';
+  }
+  if (!chosen.size) chosen.set(w.invoice_id, total);
+  const list = items
+    .filter(i => i.due > 0.009 || linked.has(i.invoice_id) || chosen.has(i.invoice_id))
+    .map(i => ({ ...i, suggested: chosen.has(i.invoice_id), amount: chosen.get(i.invoice_id) ?? null, this_wire: i.invoice_id === w.invoice_id }));
+  res.json({ wire: { id: w.id, invoice_id: w.invoice_id, invoice_number: w.invoice_number, amount: Number(w.amount), currency, transfer_date: w.transfer_date, bank_reference: w.bank_reference, split_group: w.split_group || null },
+    total, currency, reason, duplicates: twins.length, invoices: list });
+});
+
+/** POST /:id/wire-transfers/:transferId/split {allocations: [{invoice_id, amount}]} — spread an existing payment over several invoices (or change the split). */
+router.post('/:id/wire-transfers/:transferId/split', async (req: Request, res: Response) => {
+  const w = db.prepare('SELECT * FROM wire_transfers WHERE id = ? AND invoice_id = ?').get(req.params.transferId, req.params.id) as any;
+  if (!w) { res.status(404).json({ error: 'Wire transfer not found' }); return; }
+  const allocs = parseAllocations(req.body?.allocations);
+  if (typeof allocs === 'string') { res.status(400).json({ error: allocs }); return; }
+  if (!allocs.some(a => a.invoice_id === w.invoice_id)) { res.status(400).json({ error: 'Keep the invoice this wire transfer is on in the split' }); return; }
+  const invoices = loadSplitInvoices(allocs);
+  if (typeof invoices === 'string') { res.status(400).json({ error: invoices }); return; }
+  const base = db.prepare('SELECT * FROM invoices WHERE id = ?').get(w.invoice_id) as any;
+  if ((invoices[0].customer_id ?? null) !== (base.customer_id ?? null)) { res.status(400).json({ error: 'The invoices belong to a different customer' }); return; }
+  const currency = String(w.currency || base.currency || 'USD').toUpperCase();
+  const group = w.split_group || newSplitGroup();
+  const members = w.split_group ? db.prepare('SELECT * FROM wire_transfers WHERE split_group = ?').all(w.split_group) as any[] : [w];
+  const twins = w.split_group ? [] : samePaymentTwins(w);
+  const total = Math.round(allocs.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+  const eur = await Promise.all(invoices.map((inv, k) => wireEur(inv, allocs[k].amount, currency, w.transfer_date)));
+  const dropped: any[] = [];
+  db.transaction(() => {
+    invoices.forEach((inv, k) => {
+      // This invoice's row of the payment: in the split already, else the same payment recorded on it twice
+      const row = members.find(m => m.invoice_id === inv.id) || twins.find(t => t.invoice_id === inv.id);
+      if (row) {
+        db.prepare('UPDATE wire_transfers SET amount = ?, currency = ?, fx_rate = ?, eur_amount = ?, split_group = ?, split_total = ?, updated_at = datetime(\'now\') WHERE id = ?')
+          .run(allocs[k].amount, currency, eur[k].fx_rate, eur[k].eur_amount, group, total, row.id);
+      } else {
+        db.prepare(`INSERT INTO wire_transfers (invoice_id, amount, transfer_date, bank_reference, fx_rate, eur_amount, status, file_path, file_name, currency, split_group, split_total)
+          VALUES (?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)`)
+          .run(inv.id, allocs[k].amount, w.transfer_date, w.bank_reference, eur[k].fx_rate, eur[k].eur_amount, w.file_path, w.file_name, currency, group, total);
+      }
+      markPaidByWire(inv, w.transfer_date, req.user!.userId, `Paid via wire transfer shared with ${invoices.filter(o => o.id !== inv.id).map(o => o.invoice_number).join(', ')}`);
+    });
+    // Invoices taken out of the split lose their share
+    for (const m of members) {
+      if (allocs.some(a => a.invoice_id === m.invoice_id)) continue;
+      db.prepare('DELETE FROM wire_transfers WHERE id = ?').run(m.id);
+      dropped.push(m);
+      const left = (db.prepare('SELECT COUNT(*) AS n FROM wire_transfers WHERE invoice_id = ?').get(m.invoice_id) as any).n;
+      if (left === 0) db.prepare(`UPDATE invoices SET status = 'sent', payment_date = NULL, updated_at = datetime('now') WHERE id = ? AND status = 'paid'`).run(m.invoice_id);
+    }
+  })();
+  for (const m of dropped) archiveWireFileIfUnused(m.file_path, { section: 'Wire transfers', context: 'Wire transfer share removed from a split payment', fileName: m.file_name }, archivedBy(req));
+  db.saveToDisk();
+  const balances = balancesFor(invoices);
+  notifyAdmin({ action: 'updated', entity: 'Invoice', label: invoices.map(i => i.invoice_number).join(' + '),
+    performedBy: req.user?.display_name || 'Unknown', performedById: req.user?.userId,
+    detail: `One wire transfer of ${money2(total)} ${currency} split over ${invoices.length} invoices` });
+  res.json({ split_group: group, total, currency,
+    invoices: invoices.map((inv, k) => ({ invoice_id: inv.id, invoice_number: inv.invoice_number, amount: allocs[k].amount, outstanding: balances.get(Number(inv.id))?.outstanding ?? null })) });
 });
 
 // Wire Transfer endpoints
@@ -685,8 +890,8 @@ router.get('/:id/wire-transfers', (req: Request, res: Response) => {
     SELECT wt.*, u.display_name as approved_by_name
     FROM wire_transfers wt LEFT JOIN users u ON wt.approved_by = u.id
     WHERE wt.invoice_id = ? ORDER BY wt.created_at DESC
-  `).all(invoiceId);
-  res.json(transfers);
+  `).all(invoiceId) as any[];
+  res.json(withSplitInfo(transfers));
 });
 
 router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req: Request, res: Response) => {
@@ -716,23 +921,14 @@ router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req
     // Force immediate disk save — do NOT rely on the 100ms debounce for critical financial data
     db.saveToDisk();
 
-    // For already-paid invoices, the wire is just additional documentation: don't touch
-    // status, payment_date, or status history — that would shift the existing YTD bucket.
-    if (invoice.status !== 'paid') {
-      const prevStatus = invoice.status;
-      db.prepare(`UPDATE invoices SET status='paid', payment_date=?, updated_at=datetime('now') WHERE id=?`).run(payment_date, req.params.id);
-      db.prepare(`INSERT INTO status_history (entity_type, entity_id, old_status, new_status, changed_by, notes) VALUES ('invoice', ?, ?, 'paid', ?, 'Auto-paid via wire transfer upload')`)
-        .run(req.params.id, prevStatus, req.user!.userId);
-      db.saveToDisk();
-    }
+    // For already-paid invoices, the wire is just additional documentation: status,
+    // payment_date and history are left alone (that would shift the existing YTD bucket).
+    // Delivered operation + a wire = completed.
+    markPaidByWire(invoice, payment_date, req.user!.userId);
+    db.saveToDisk();
 
-    // Auto-complete linked operation: delivered + at least one wire transfer uploaded = completed
-    if (invoice.operation_id) {
-      const operation = db.prepare('SELECT status FROM operations WHERE id = ?').get(invoice.operation_id) as any;
-      if (operation && operation.status === 'delivered') {
-        db.prepare(`UPDATE operations SET status='completed', updated_at=datetime('now') WHERE id=?`).run(invoice.operation_id);
-      }
-    }
+    // More than this invoice was owed? The payment may cover other invoices of the customer too
+    const split_suggestion = await splitSuggestionForWire(Number(result.lastInsertRowid));
 
     notifyAdmin({ action: 'status changed', entity: 'Invoice',
       label: invoice.invoice_number,
@@ -762,7 +958,7 @@ router.post('/:id/wire-transfers', uploadWireTransfer.single('file'), async (req
     }
 
     const transfer = db.prepare('SELECT * FROM wire_transfers WHERE id = ?').get(result.lastInsertRowid) as any;
-    res.status(201).json({ ...transfer, invoice_amount: invoice.amount, invoice_currency: invoiceCurrency, ...balance });
+    res.status(201).json({ ...transfer, invoice_amount: invoice.amount, invoice_currency: invoiceCurrency, ...balance, split_suggestion });
   } catch (err: any) {
     console.error('[wire-transfer] Upload failed:', err);
     res.status(500).json({ error: err.message || 'Failed to process wire transfer' });
@@ -812,15 +1008,18 @@ router.delete('/:id/wire-transfers/:transferId', (req: Request, res: Response) =
   const transfer = db.prepare('SELECT * FROM wire_transfers WHERE id = ? AND invoice_id = ?').get(req.params.transferId, req.params.id) as any;
   if (!transfer) { res.status(404).json({ error: 'Wire transfer not found' }); return; }
 
-  if (transfer.file_path) {
-    const inv = db.prepare('SELECT invoice_number FROM invoices WHERE id = ?').get(req.params.id) as any;
-    archiveStored('wire-transfers', transfer.file_path, { section: 'Wire transfers', context: `Wire transfer for invoice ${inv?.invoice_number || ''}`, fileName: transfer.file_name }, archivedBy(req));
-  }
-
   // Get invoice's operation_id before modifying
   const invoiceForRevert = db.prepare('SELECT operation_id FROM invoices WHERE id = ?').get(req.params.id) as any;
 
   db.prepare('DELETE FROM wire_transfers WHERE id = ?').run(transfer.id);
+  // The proof goes to the Archive unless the same payment is still on other invoices (split)
+  const invForFile = db.prepare('SELECT invoice_number FROM invoices WHERE id = ?').get(req.params.id) as any;
+  archiveWireFileIfUnused(transfer.file_path, { section: 'Wire transfers', context: `Wire transfer for invoice ${invForFile?.invoice_number || ''}`, fileName: transfer.file_name }, archivedBy(req));
+  // A split payment left on one invoice is no longer split
+  if (transfer.split_group) {
+    const rest = db.prepare('SELECT id FROM wire_transfers WHERE split_group = ?').all(transfer.split_group) as any[];
+    if (rest.length === 1) db.prepare('UPDATE wire_transfers SET split_group = NULL, split_total = NULL WHERE id = ?').run(rest[0].id);
+  }
 
   // An invoice can be paid by several wire transfers. Only revert to 'sent' once the LAST
   // wire transfer is removed — otherwise the invoice stays paid (and the operation completed).

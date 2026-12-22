@@ -1,3 +1,4 @@
+import { SplitTable, rowsFromServer, splitTotals, parseAmount, type SplitRow } from '../components/WireSplitModal';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../lib/api';
@@ -124,6 +125,10 @@ export default function OperationsPage() {
   const [wireModalOpen, setWireModalOpen] = useState(false);
   const [wireFile, setWireFile] = useState<File | null>(null);
   const [wireScanning, setWireScanning] = useState(false);
+  // One payment for several invoices: the suggested split + whether to record it that way
+  const [wireSplit, setWireSplit] = useState<any>(null);
+  const [splitRows, setSplitRows] = useState<SplitRow[]>([]);
+  const [useSplit, setUseSplit] = useState(false);
   const [wireScan, setWireScan] = useState<{ amount: number | null; date: string; reference: string | null; payer: string | null; currency: string | null }>({ amount: null, date: '', reference: null, payer: null, currency: null });
   const [wireCandidates, setWireCandidates] = useState<any[]>([]);
   const [wireSelectedInvoice, setWireSelectedInvoice] = useState<number | null>(null);
@@ -459,6 +464,7 @@ export default function OperationsPage() {
     setWireManual(false);
     setWireSearch('');
     setWireSearchResults([]);
+    setWireSplit(null); setSplitRows([]); setUseSplit(false);
     // 1. Scan the document — payer, amount, currency, date and every reference
     let scan: any = {};
     try {
@@ -492,7 +498,12 @@ export default function OperationsPage() {
       setWireCandidates(candidates);
       // Only preselect when the match is unambiguous — otherwise make the user choose.
       setWireSelectedInvoice(data.confident ? candidates[0]?.invoice_id ?? null : null);
-      if (!candidates.length) setWireManual(true);
+      if (data.split?.invoices?.length >= 2) {
+        setWireSplit(data.split);
+        setSplitRows(rowsFromServer(data.split.invoices.map((i: any) => ({ ...i, suggested: true }))));
+        setUseSplit(!!data.split.confident);
+      }
+      if (!candidates.length && !data.split) setWireManual(true);
     } catch {
       setWireCandidates([]);
       setWireManual(true);
@@ -530,10 +541,37 @@ export default function OperationsPage() {
     setWireManual(false);
     setWireSearch('');
     setWireSearchResults([]);
+    setWireSplit(null); setSplitRows([]); setUseSplit(false);
   };
 
+  const splitState = splitTotals(splitRows, Number(wireScan.amount) || 0);
+
   const confirmWireAssociation = async () => {
-    if (!wireFile || !wireSelectedInvoice) return;
+    if (!wireFile) return;
+    if (useSplit && wireSplit) {
+      if (!splitState.valid) return;
+      setWireSubmitting(true);
+      try {
+        const form = new FormData();
+        form.append('file', wireFile);
+        form.append('payment_date', wireScan.date || todayISO());
+        form.append('currency', wireScan.currency || wireSplit.currency);
+        if (wireScan.reference) form.append('bank_reference', wireScan.reference);
+        form.append('allocations', JSON.stringify(splitState.picked.map(r => ({ invoice_id: r.invoice_id, amount: parseAmount(r.amount) }))));
+        const { data } = await api.post('/invoices/wire-split', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+        const short = (data.invoices || []).filter((i: any) => i.outstanding);
+        addToast(`Payment recorded on ${data.invoices.length} invoices (${data.invoices.map((i: any) => i.invoice_number).join(' + ')})` +
+          (short.length ? ` — ${short.map((i: any) => `${i.invoice_number}: ${Number(i.outstanding).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${i.currency} still outstanding`).join(', ')}` : ''), short.length ? 'info' : 'success');
+        closeWireModal();
+        fetchOperations();
+      } catch (err: any) {
+        addToast(err.response?.data?.error || 'Failed to record the payment', 'error');
+      } finally {
+        setWireSubmitting(false);
+      }
+      return;
+    }
+    if (!wireSelectedInvoice) return;
     setWireSubmitting(true);
     try {
       const form = new FormData();
@@ -1349,8 +1387,25 @@ export default function OperationsPage() {
                 )}
               </div>
 
+              {/* One payment for several invoices */}
+              {!wireScanning && wireSplit && (
+                <div className="rounded-lg border border-purple-200 bg-purple-50/50 p-3 space-y-2">
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5" checked={useSplit} onChange={e => setUseSplit(e.target.checked)} />
+                    <span>
+                      <strong className="text-purple-800">This payment looks like it pays {wireSplit.invoices.length} invoices</strong>
+                      {wireSplit.customer_name ? <> of {wireSplit.customer_name}</> : null}
+                      <span className="block text-xs text-gray-600">{wireSplit.reason}{wireSplit.shortfall > 0 ? ` — ${Number(wireSplit.shortfall).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${wireSplit.currency} short (bank charges?), taken off the last invoice` : ''}. Record it on each of them:</span>
+                    </span>
+                  </label>
+                  {useSplit && (
+                    <SplitTable rows={splitRows} setRows={setSplitRows} total={Number(wireScan.amount) || 0} currency={wireScan.currency || wireSplit.currency} />
+                  )}
+                </div>
+              )}
+
               {/* Candidate operations */}
-              {!wireScanning && !wireManual && (
+              {!wireScanning && !wireManual && !(useSplit && wireSplit) && (
                 wireCandidates.length === 0 ? (
                   <p className="text-sm text-gray-500 text-center py-6">
                     No matching operation found — search manually below.
@@ -1406,7 +1461,7 @@ export default function OperationsPage() {
               )}
 
               {/* Manual selection over every operation */}
-              {!wireScanning && wireManual && (
+              {!wireScanning && wireManual && !(useSplit && wireSplit) && (
                 <div>
                   <div className="relative mb-2">
                     <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -1453,7 +1508,7 @@ export default function OperationsPage() {
                 </div>
               )}
 
-              {!wireScanning && (
+              {!wireScanning && !(useSplit && wireSplit) && (
                 <button
                   onClick={() => { setWireManual(m => !m); setWireSelectedInvoice(null); }}
                   className="text-xs font-medium text-primary-600 hover:text-primary-700"
@@ -1467,11 +1522,11 @@ export default function OperationsPage() {
               <button onClick={closeWireModal} className="px-4 py-2 text-sm font-medium text-gray-600 rounded-lg hover:bg-gray-100">Cancel</button>
               <button
                 onClick={confirmWireAssociation}
-                disabled={wireScanning || wireSubmitting || !wireSelectedInvoice}
+                disabled={wireScanning || wireSubmitting || (useSplit && wireSplit ? !splitState.valid : !wireSelectedInvoice)}
                 className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 disabled:opacity-50 flex items-center gap-2"
               >
                 {wireSubmitting && <Loader2 size={14} className="animate-spin" />}
-                Confirm association
+                {useSplit && wireSplit ? `Record on ${splitState.picked.length} invoices` : 'Confirm association'}
               </button>
             </div>
           </div>

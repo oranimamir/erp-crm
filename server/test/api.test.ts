@@ -150,6 +150,57 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal((await s.send('PUT', `/api/invoices/${inv.id}/wire-transfers/${wt.id}`, { amount: 0 })).status, 400);
     });
 
+    test('wire transfer: one payment for several invoices — suggested, split, the same payment recorded twice put right', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: `Split Chemicals ${engine}` })).json();
+      const mk = async (n: string, amount: number) => (await s.send('POST', '/api/invoices', { invoice_number: `SPL-${n}-${engine}`, customer_id: c.id, type: 'customer', amount, currency: 'USD', invoice_date: '2026-01-10', status: 'sent' })).json();
+      const a = await mk('37', 1000), b = await mk('38', 500);
+      // One wire of 1,500 uploaded on invoice 37 → suggestion: 37 + 38
+      let r = await s.send('POST', `/api/invoices/${a.id}/wire-transfers`, { amount: 1500, currency: 'USD', payment_date: '2026-02-01', bank_reference: 'REF-SPLIT' });
+      assert.equal(r.status, 201);
+      const wa = await r.json();
+      assert.deepEqual(wa.split_suggestion?.invoices.map((i: any) => [i.invoice_id, i.amount]), [[a.id, 1000], [b.id, 500]]);
+      // ...but the user uploaded it on 38 as well: the same payment twice is flagged
+      const wb = await (await s.send('POST', `/api/invoices/${b.id}/wire-transfers`, { amount: 1500, currency: 'USD', payment_date: '2026-02-01', bank_reference: 'REF-SPLIT' })).json();
+      let detail = await s.json(`/api/invoices/${a.id}`);
+      assert.deepEqual(detail.wire_transfers[0].same_payment_on.map((x: any) => x.invoice_id), [b.id]);
+      const opts = await s.json(`/api/invoices/${a.id}/wire-transfers/${wa.id}/split-options`);
+      assert.equal(opts.total, 1500);
+      assert.equal(opts.duplicates, 1);
+      assert.deepEqual(opts.invoices.filter((i: any) => i.suggested).map((i: any) => [i.invoice_id, i.amount]), [[a.id, 1000], [b.id, 500]]);
+      r = await s.send('POST', `/api/invoices/${a.id}/wire-transfers/${wa.id}/split`, { allocations: [{ invoice_id: a.id, amount: 1000 }, { invoice_id: b.id, amount: 500 }] });
+      assert.equal(r.status, 200);
+      detail = await s.json(`/api/invoices/${a.id}`);
+      assert.equal(detail.wire_transfers.length, 1);
+      assert.equal(detail.wire_transfers[0].amount, 1000);
+      assert.equal(detail.wire_transfers[0].split_total, 1500);
+      assert.deepEqual(detail.wire_transfers[0].split_with.map((x: any) => x.invoice_id), [b.id]);
+      assert.equal(detail.wire_transfers[0].same_payment_on.length, 0);
+      assert.equal(detail.outstanding, null);
+      const detB = await s.json(`/api/invoices/${b.id}`);
+      assert.equal(detB.wire_transfers.length, 1);          // its duplicate became its share
+      assert.equal(detB.wire_transfers[0].id, wb.id);
+      assert.equal(detB.wire_transfers[0].amount, 500);
+      assert.equal(detB.status, 'paid');
+      const list = await s.json(`/api/invoices?search=SPL-37-${engine}`);
+      assert.deepEqual(list.data[0].paid_together.map((x: any) => x.invoice_id), [b.id]);
+      // Wire match: a payment of 1,200 from this customer = invoices 39 + 40
+      const c1 = await mk('39', 700), c2 = await mk('40', 500);
+      const m = await (await s.send('POST', '/api/operations/wire-match', { amount: 1200, currency: 'USD', payer_name: `Split Chemicals ${engine}`, transfer_date: '2026-02-05' })).json();
+      assert.deepEqual(m.split?.invoices.map((i: any) => i.invoice_id), [c1.id, c2.id]);
+      // Recorded in one go: one row per invoice, same group
+      r = await s.send('POST', '/api/invoices/wire-split', { allocations: JSON.stringify([{ invoice_id: c1.id, amount: 700 }, { invoice_id: c2.id, amount: 490 }]), currency: 'USD', payment_date: '2026-02-05' });
+      assert.equal(r.status, 201);
+      const sp = await r.json();
+      assert.equal(sp.total, 1190);
+      assert.equal(sp.invoices[1].outstanding, 10);         // short by bank charges → shows outstanding
+      // Removing one share leaves the other as a plain wire
+      const d2 = await s.json(`/api/invoices/${c2.id}`);
+      assert.equal((await s.send('DELETE', `/api/invoices/${c2.id}/wire-transfers/${d2.wire_transfers[0].id}`)).status, 200);
+      const d1 = await s.json(`/api/invoices/${c1.id}`);
+      assert.equal(d1.wire_transfers[0].split_group, null);
+      assert.equal((await s.send('POST', '/api/invoices/wire-split', { allocations: JSON.stringify([{ invoice_id: c1.id, amount: 5 }]) })).status, 400);
+    });
+
     test('money: EUR value from the rate of the invoice date; none to be had → left empty, never 1:1', async () => {
       const c = await (await s.send('POST', '/api/customers', { name: 'FX Client' })).json();
       let inv = await (await s.send('POST', '/api/invoices', { invoice_number: `FX-USD-${engine}`, customer_id: c.id, type: 'customer', amount: 1000, currency: 'USD', invoice_date: '2026-01-10' })).json();

@@ -776,6 +776,16 @@ export default function InvoicesPage() {
                       >
                         {statusOptions.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
                       </select>
+                      {inv.paid_together?.length > 0 && (
+                        <div className="mt-1 text-[10px] text-purple-700" title="One wire transfer paid these invoices together">
+                          Paid together with {inv.paid_together.map((o: any) => o.invoice_number).join(', ')}
+                        </div>
+                      )}
+                      {inv.same_payment_twice && !inv.paid_together?.length && (
+                        <div className="mt-1 text-[10px] text-amber-700" title="The same payment is recorded in full on another invoice of this customer — open the invoice and use Split">
+                          Same payment on another invoice — split it
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
                       {inv.wire_transfer_count > 0 ? (

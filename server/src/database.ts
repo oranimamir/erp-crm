@@ -927,6 +927,10 @@ export async function initializeDatabase() {
   try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN eur_amount REAL`); } catch (e) { migrationNote(e); }
   // The currency the wire was paid in (blank on older rows = the invoice's)
   try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN currency TEXT`); } catch (e) { migrationNote(e); }
+  // One payment split over several invoices: one row per invoice, same group, the whole payment in split_total
+  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN split_group TEXT`); } catch (e) { migrationNote(e); }
+  try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN split_total REAL`); } catch (e) { migrationNote(e); }
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wire_transfers_split ON wire_transfers(split_group)`); } catch (e) { migrationNote(e); }
 
   // Tonnage recorded on the invoice itself, in metric tons. An invoice is the
   // billing document for a quantity actually shipped, so it carries its own
@@ -1349,6 +1353,10 @@ export async function initializeDatabase() {
   } catch (err) {
     console.error('[db] wire_transfers CASCADE migration failed:', err);
     try { db.exec(`PRAGMA foreign_keys = ON`, true); } catch (_) {}
+  }
+  // (that rebuild keeps only the old columns — put the later ones back)
+  for (const col of ['currency TEXT', 'split_group TEXT', 'split_total REAL']) {
+    try { db.exec(`ALTER TABLE wire_transfers ADD COLUMN ${col}`); } catch (e) { migrationNote(e); }
   }
 
   // Remove ON DELETE CASCADE from payments table

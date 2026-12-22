@@ -11,6 +11,7 @@ import Badge from '../components/ui/Badge';
 import StatusBadge from '../components/ui/StatusBadge';
 import Modal from '../components/ui/Modal';
 import WireEditModal, { type EditableWire } from '../components/WireEditModal';
+import WireSplitModal, { WireSplitNote } from '../components/WireSplitModal';
 import {
   ArrowLeft,
   FileText,
@@ -29,6 +30,7 @@ import {
   Loader2,
   Eye,
   Trash2,
+  Link2,
 } from 'lucide-react';
 
 const statusOptions = [
@@ -67,6 +69,7 @@ export default function InvoiceDetailPage() {
   const [wireUploading, setWireUploading] = useState(false);
   const [wireUploadStatus, setWireUploadStatus] = useState('');
   const [editWire, setEditWire] = useState<EditableWire | null>(null);
+  const [splitWire, setSplitWire] = useState<{ invoiceId: number; wireId: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   // Preview modal
@@ -158,7 +161,12 @@ export default function InvoiceDetailPage() {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       const msg = wireUploadMessage(wire, wasPaid ? 'Wire transfer attached' : 'Wire transfer uploaded — invoice marked as Paid');
-      addToast(msg.text, msg.partial ? 'info' : 'success');
+      // More than this invoice owed: it looks like it pays other invoices too → offer the split
+      const others = (wire.split_suggestion?.invoices || []).filter((i: any) => i.invoice_id !== Number(id));
+      if (others.length) {
+        addToast(`This payment is more than the invoice — it looks like it also pays ${others.map((i: any) => i.invoice_number).join(', ')}. Check the split.`, 'info');
+        setSplitWire({ invoiceId: Number(id), wireId: wire.id });
+      } else addToast(msg.text, msg.partial ? 'info' : 'success');
       setWireBankRef('');
       setWireDateManuallySet(false);
       fetchInvoice();
@@ -559,6 +567,7 @@ export default function InvoiceDetailPage() {
                     <span>{formatDate(wt.transfer_date) || '-'}</span>
                     {wt.bank_reference && <span>Ref: {wt.bank_reference}</span>}
                   </div>
+                  <div className="mb-2"><WireSplitNote wire={wt} onSplit={() => setSplitWire({ invoiceId: Number(id), wireId: wt.id })} /></div>
                   <div className="flex items-center gap-3">
                     {wt.file_path && (
                       <>
@@ -583,6 +592,13 @@ export default function InvoiceDetailPage() {
                       <Pencil size={12} /> Edit
                     </button>
                     <button
+                      onClick={() => setSplitWire({ invoiceId: Number(id), wireId: wt.id })}
+                      className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-purple-700 font-medium"
+                      title="This payment also pays other invoices — split it"
+                    >
+                      <Link2 size={12} /> Split
+                    </button>
+                    <button
                       onClick={() => handleDeleteWire(wt.id)}
                       className="inline-flex items-center gap-1 text-xs text-red-500 hover:text-red-700 font-medium"
                     >
@@ -594,6 +610,7 @@ export default function InvoiceDetailPage() {
             </div>
           )}
           <WireEditModal wire={editWire} fallbackCurrency={invoice.currency} onClose={() => setEditWire(null)} onSaved={fetchInvoice} />
+          <WireSplitModal target={splitWire} onClose={() => setSplitWire(null)} onSaved={fetchInvoice} />
         </Card>
 
         {/* Status History Section */}
