@@ -972,7 +972,8 @@ export async function wireEur(invoice: any, amount: number, wireCurrency: string
   if (wireCurrency === 'EUR') return { fx_rate: 1, eur_amount: amount };
   // (a stored 1 on a non-EUR invoice is a failed lookup, not a rate)
   if (wireCurrency === invoiceCurrency && invoice.fx_rate != null && invoice.fx_rate !== 1) return { fx_rate: invoice.fx_rate, eur_amount: amount * invoice.fx_rate };
-  const fx_rate = await getEurRateOrNull(wireCurrency, date);
+  // The EUR value is the rate of the invoice date (the transfer date only when the invoice has none)
+  const fx_rate = await getEurRateOrNull(wireCurrency, invoice.invoice_date || date);
   if (fx_rate == null) console.warn(`[wire-transfer] no FX rate for ${wireCurrency}/${date} — EUR value left empty until the rate can be had`);
   return { fx_rate, eur_amount: fx_rate != null ? amount * fx_rate : null };
 }

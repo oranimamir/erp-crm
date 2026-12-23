@@ -44,6 +44,23 @@ export async function repairStoredFx(): Promise<FxRepairResult> {
       out.invoices++;
     }
 
+    // 1b. The EUR value is the rate of the INVOICE DATE: a stored rate of another day
+    //     (taken on upload / creation before the date was known, or before the date was
+    //     corrected) is put back on the invoice date's rate
+    const dated = db.prepare(`
+      SELECT id, amount, fx_rate, UPPER(COALESCE(NULLIF(currency, ''), 'USD')) AS cur, invoice_date
+      FROM invoices WHERE UPPER(COALESCE(NULLIF(currency, ''), 'USD')) != 'EUR'
+        AND fx_rate IS NOT NULL AND fx_rate != 1 AND invoice_date IS NOT NULL AND invoice_date != ''`).all() as any[];
+    for (const inv of dated) {
+      const d = day(inv.invoice_date);
+      if (d === 'latest') continue;
+      const fx = await rate(inv.cur, d);
+      if (fx == null) continue;
+      if (Math.abs(Number(inv.fx_rate) - fx) / fx <= 0.0005) continue; // same day's rate
+      db.prepare('UPDATE invoices SET fx_rate = ?, eur_amount = ? WHERE id = ?').run(fx, r2((Number(inv.amount) || 0) * fx), inv.id);
+      out.invoices++;
+    }
+
     // 2. Recorded payments carry the invoice's rate (no currency of their own)
     out.payments = db.prepare(`
       UPDATE payments SET
@@ -56,17 +73,21 @@ export async function repairStoredFx(): Promise<FxRepairResult> {
              OR payments.fx_rate != (SELECT i.fx_rate FROM invoices i WHERE i.id = payments.invoice_id))`).run().changes;
 
     // 3. Wire transfers — their own currency (blank = the invoice's); same currency as the
-    //    invoice → the invoice's rate (book value), else the rate of the transfer date
+    //    invoice → the invoice's rate (book value), else the rate of the invoice date
     const wires = db.prepare(`
       SELECT wt.id, wt.amount, wt.transfer_date, wt.created_at,
              UPPER(COALESCE(NULLIF(wt.currency, ''), NULLIF(i.currency, ''), 'USD')) AS cur,
-             UPPER(COALESCE(NULLIF(i.currency, ''), 'USD')) AS inv_cur, i.fx_rate AS inv_fx
+             UPPER(COALESCE(NULLIF(i.currency, ''), 'USD')) AS inv_cur, i.fx_rate AS inv_fx, i.invoice_date, wt.fx_rate AS wt_fx
       FROM wire_transfers wt JOIN invoices i ON i.id = wt.invoice_id
-      WHERE UPPER(COALESCE(NULLIF(wt.currency, ''), NULLIF(i.currency, ''), 'USD')) != 'EUR'
-        AND (wt.fx_rate IS NULL OR wt.fx_rate = 1 OR wt.eur_amount IS NULL)`).all() as any[];
+      WHERE UPPER(COALESCE(NULLIF(wt.currency, ''), NULLIF(i.currency, ''), 'USD')) != 'EUR'`).all() as any[];
     for (const w of wires) {
-      const fx = w.cur === w.inv_cur && w.inv_fx != null && w.inv_fx !== 1 ? w.inv_fx : await rate(w.cur, day(w.transfer_date || w.created_at));
-      if (fx == null) { out.waiting++; continue; }
+      const missing = w.wt_fx == null || w.wt_fx === 1;
+      const sameCur = w.cur === w.inv_cur && w.inv_fx != null && w.inv_fx !== 1;
+      // Rows that already carry a rate are only checked against the invoice (same currency) or its date
+      if (!missing && !sameCur && !w.invoice_date) continue;
+      const fx = sameCur ? w.inv_fx : await rate(w.cur, day(w.invoice_date || w.transfer_date || w.created_at));
+      if (fx == null) { if (missing) out.waiting++; continue; }
+      if (!missing && Math.abs(Number(w.wt_fx) - fx) / fx <= 0.0005) continue;
       db.prepare('UPDATE wire_transfers SET fx_rate = ?, eur_amount = ? WHERE id = ?').run(fx, r2((Number(w.amount) || 0) * fx), w.id);
       out.wires++;
     }

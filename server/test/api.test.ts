@@ -252,6 +252,24 @@ for (const engine of ['native', 'sqljs'] as const) {
       if (wires.length) assert.equal(wires[0].eur_amount, 1900);
     });
 
+    test('money: the EUR value is the rate of the invoice date — a rate of another day is put right', async () => {
+      const c = await (await s.send('POST', '/api/customers', { name: 'Invoice Date Client' })).json();
+      const inv = await (await s.send('POST', '/api/invoices', { invoice_number: `IDR-${engine}`, customer_id: c.id, type: 'customer', amount: 1000, currency: 'USD', invoice_date: '2026-01-10' })).json();
+      assert.equal(inv.fx_rate, 0.9);
+      const wt = await (await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 1000, currency: 'USD', payment_date: '2026-03-01' })).json();
+      assert.equal(wt.eur_amount, 900); // the invoice's rate, not the transfer day's 0.95
+      // Stored at another day's rate (as when it was uploaded before the date was known)
+      await s.sql([
+        ['UPDATE invoices SET fx_rate = 0.95, eur_amount = 950 WHERE id = ?', [inv.id]],
+        ['UPDATE wire_transfers SET fx_rate = 0.95, eur_amount = 950 WHERE id = ?', [wt.id]],
+      ]);
+      await s.send('POST', '/api/health/fx-repair', {});
+      const fixed = await s.json(`/api/invoices/${inv.id}`);
+      assert.equal(fixed.fx_rate, 0.9);
+      assert.equal(fixed.eur_amount, 900);
+      assert.equal((fixed.wire_transfers || [])[0]?.eur_amount, 900);
+    });
+
     test('personal data: found everywhere, exported, anonymised — accounting records kept', async () => {
       const email = `jan.peeters.${engine}@example.test`;
       const c = await (await s.send('POST', '/api/customers', { name: `Peeters BV ${engine}`, email, phone: '0476' })).json();
