@@ -55,6 +55,20 @@ export function dbChecks(engine: 'native' | 'sqljs') {
     assert.equal(db.prepare('SELECT COUNT(*) c FROM t').get().c, before + 1);
   });
 
+  test('readOnlyQuery reads, row limit, and can never write', () => {
+    const r = db.readOnlyQuery('SELECT id, a FROM t ORDER BY id', 2);
+    assert.deepEqual(r.columns, ['id', 'a']);
+    assert.equal(r.rows.length, 2);
+    assert.equal(r.truncated, true);
+    const before = db.prepare('SELECT COUNT(*) c FROM t').get().c;
+    for (const sql of ["DELETE FROM t", "UPDATE t SET a = 'x'", "INSERT INTO t (a) VALUES ('ro')", "DROP TABLE t"]) {
+      try { db.readOnlyQuery(sql); } catch { /* refused */ }
+    }
+    assert.equal(db.prepare('SELECT COUNT(*) c FROM t').get().c, before);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 't'").get());
+    if (engine === 'native') assert.throws(() => db.readOnlyQuery('DELETE FROM t'));
+  });
+
   test('a blob comes back with the same bytes', () => {
     const bytes = Buffer.from([0, 1, 2, 250, 255]);
     const { lastInsertRowid } = db.prepare('INSERT INTO t (a) VALUES (?)').run(bytes);

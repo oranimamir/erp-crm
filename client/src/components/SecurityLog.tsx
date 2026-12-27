@@ -28,6 +28,7 @@ const LABELS: Record<string, string> = {
   user_signed_out: 'Signed out by admin',
   backup_download: 'Backup downloaded',
   data_export: 'Data exported',
+  ai_question: 'Ask AI question',
   service_key_used: 'Budget API key',
   archive_purged: 'Archive cleaned',
   personal_data_search: 'Personal data search',

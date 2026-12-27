@@ -56,6 +56,7 @@ import employeeExpenseRoutes, { backfillEmployeeExpensesHash } from './routes/em
 import workingCapitalRoutes from './routes/working-capital.js';
 import healthRoutes from './routes/health.js';
 import archiveRoutes from './routes/archive.js';
+import askRoutes, { purgeOldAskQueries } from './routes/ask.js';
 import cron from 'node-cron';
 import { markOverdueInvoices } from './lib/overdue.js';
 import { checkEmailForStockUpdates } from './lib/email-stock.js';
@@ -307,6 +308,10 @@ try { startRevenueReportScheduler(); } catch (err) { console.warn('[RevenueRepor
       const acts = db.prepare(`DELETE FROM activity_log WHERE datetime(created_at) < datetime('now', '-3 months')`).run().changes;
       if (acts) console.log(`[retention] removed ${acts} notification(s) older than 3 months`);
     } catch (err) { console.warn('[retention] notifications:', err); }
+    try {
+      const asks = purgeOldAskQueries();
+      if (asks) console.log(`[retention] removed ${asks} Ask AI question(s) older than 3 months`);
+    } catch (err) { console.warn('[retention] ask ai:', err); }
     const sec = pruneSecurityLog();
     if (sec) console.log(`[retention] removed ${sec} security log entries older than 2 years`);
   };
@@ -386,6 +391,7 @@ app.use('/api/employee-expenses', authenticateToken, employeeExpenseRoutes);
 app.use('/api/working-capital', authenticateToken, workingCapitalRoutes);
 app.use('/api/health', authenticateToken, healthRoutes);
 app.use('/api/archive', authenticateToken, archiveRoutes);
+app.use('/api/ask', authenticateToken, askRoutes);
 
 // ── Serve built client in production ─────────────────────────────────────────
 const clientDist = path.join(__dirname, '..', '..', 'client', 'dist');

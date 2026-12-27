@@ -15,6 +15,8 @@ import ExcelJS from 'exceljs';
 import { Resend } from 'resend';
 import db from '../database.js';
 import { resolveCountry } from './portCountry.js';
+import { getEurRateOrNull } from './fx.js';
+import { todayISO } from './today.js';
 
 const TIMEZONE = 'Europe/Brussels';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -109,6 +111,7 @@ interface InvoiceRow {
   invoice_number: string; customer: string; operation_number: string | null; status: string;
   invoice_date: string | null; currency: string; amount: number; paid: number;
   country: string | null; region: string; quarter: string;
+  fx_rate: number | null; eur_amount: number | null;
 }
 interface OpenLine {
   order_number: string; operation_number: string | null; customer: string; order_date: string | null;
@@ -120,7 +123,7 @@ const PAID_STATUSES = ['paid', 'paid_with_other'];
 
 export function collectRevenueData() {
   const invoiceRows = db.prepare(`
-    SELECT i.invoice_number, c.name AS customer, i.status, i.amount, i.currency,
+    SELECT i.invoice_number, c.name AS customer, i.status, i.amount, i.currency, i.fx_rate, i.eur_amount,
            COALESCE(i.invoice_date, substr(i.created_at, 1, 10)) AS invoice_date,
            op.operation_number AS operation_number, op.country AS op_country,
            o.destination AS destination
@@ -156,6 +159,7 @@ export function collectRevenueData() {
     status: r.status, invoice_date: r.invoice_date, currency: r.currency || 'EUR', amount: Number(r.amount) || 0,
     paid: PAID_STATUSES.includes(r.status) ? 1 : 0,
     country: r.country, region: r.region || fallback(r.customer) || 'Unmatched', quarter: quarterOf(r.invoice_date),
+    fx_rate: r.fx_rate != null ? Number(r.fx_rate) : null, eur_amount: r.eur_amount != null ? Number(r.eur_amount) : null,
   }));
 
   // Customer orders with no invoice on their operation yet
@@ -194,9 +198,37 @@ export function collectRevenueData() {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ buffer: Buffer; totals: { invoiced: number; open: number; total: number; unmatched: number; checksOk: boolean } }> {
-  const { invoices, open } = collectRevenueData();
-  const eur = (cur: string, amt: number) => (cur === 'EUR' ? amt : amt * rate);
+export interface RevenueWorkbookOptions {
+  /** Only invoices dated / open orders placed from … to … (YYYY-MM-DD, inclusive) */
+  from?: string | null; to?: string | null;
+  /** Each invoice's own EUR value (rate of its invoice date; open orders: rate of the order date) instead of one fixed rate */
+  invoiceFx?: boolean;
+}
+
+export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR, opts: RevenueWorkbookOptions = {}): Promise<{ buffer: Buffer; totals: { invoiced: number; open: number; total: number; unmatched: number; checksOk: boolean; no_rate: number; invoice_count: number; open_count: number } }> {
+  const all = collectRevenueData();
+  const inRange = (d: string | null) => (!opts.from || (!!d && d >= opts.from)) && (!opts.to || (!!d && d <= opts.to));
+  const invoices = all.invoices.filter(r => inRange(r.invoice_date));
+  const open = all.open.filter(r => inRange(r.order_date));
+  // EUR value per row: the fixed rate, or (invoiceFx) the row's own date's rate — none → not counted
+  const rowEur = new Map<object, number | null>();
+  let noRate = 0;
+  if (opts.invoiceFx) {
+    for (const r of invoices) {
+      if (r.currency === 'EUR') { rowEur.set(r, r.amount); continue; }
+      let v = r.eur_amount;
+      if (v == null && r.invoice_date) { const fx = await getEurRateOrNull(r.currency, r.invoice_date); v = fx != null ? r.amount * fx : null; }
+      if (v == null) noRate++;
+      rowEur.set(r, v);
+    }
+    for (const r of open) {
+      if (r.currency === 'EUR') { rowEur.set(r, r.amount); continue; }
+      const fx = await getEurRateOrNull(r.currency, r.order_date || todayISO());
+      if (fx == null) noRate++;
+      rowEur.set(r, fx != null ? r.amount * fx : null);
+    }
+  }
+  const ev = (x: any): number => opts.invoiceFx ? (rowEur.get(x) ?? 0) : (x.currency === 'EUR' ? x.amount : x.amount * rate);
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'TripleW ERP';
@@ -218,7 +250,8 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
     const row = i + 2;
     inv.addRow({
       n: r.invoice_number, c: r.customer, op: r.operation_number, s: r.status, d: r.invoice_date, cur: r.currency,
-      a: r.amount, e: { formula: `IF(F${row}="EUR",G${row},G${row}*Summary!$C$5)`, result: round2(eur(r.currency, r.amount)) },
+      a: r.amount, e: opts.invoiceFx ? (rowEur.get(r) != null ? round2(rowEur.get(r)!) : 'no rate')
+        : { formula: `IF(F${row}="EUR",G${row},G${row}*Summary!$C$5)`, result: round2(ev(r)) },
       co: r.country, r: r.region, q: r.quarter, p: r.paid,
     });
   });
@@ -235,7 +268,8 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
     const row = i + 2;
     lines.addRow({
       n: r.order_number, op: r.operation_number, c: r.customer, d: r.order_date, ds: r.description, qty: r.quantity, u: r.unit,
-      cur: r.currency, a: r.amount, e: { formula: `IF(H${row}="EUR",I${row},I${row}*Summary!$C$5)`, result: round2(eur(r.currency, r.amount)) },
+      cur: r.currency, a: r.amount, e: opts.invoiceFx ? (rowEur.get(r) != null ? round2(rowEur.get(r)!) : 'no rate')
+        : { formula: `IF(H${row}="EUR",I${row},I${row}*Summary!$C$5)`, result: round2(ev(r)) },
       co: r.country, r: r.region, qt: r.quarter,
     });
   });
@@ -248,17 +282,22 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
   const INV = (col: string) => `Invoices!$${col}$2:$${col}$${Math.max(nI, 2)}`;
   const LIN = (col: string) => `'Open orders'!$${col}$2:$${col}$${Math.max(nL, 2)}`;
 
-  const invoiced = round2(invoices.reduce((s, r) => s + eur(r.currency, r.amount), 0));
-  const openEur = round2(open.reduce((s, r) => s + eur(r.currency, r.amount), 0));
+  const invoiced = round2(invoices.reduce((s, r) => s + ev(r), 0));
+  const openEur = round2(open.reduce((s, r) => s + ev(r), 0));
 
   // Summary
   sum.getColumn(1).width = 44; sum.getColumn(2).width = 18; sum.getColumn(3).width = 18; sum.getColumn(4).width = 4;
   sum.getColumn(5).width = 18; sum.getColumn(6).width = 18;
   const stamp = new Intl.DateTimeFormat('en-GB', { timeZone: TIMEZONE, dateStyle: 'medium', timeStyle: 'short' }).format(new Date());
-  sum.getCell('A1').value = 'TripleW revenues — daily ERP report'; sum.getCell('A1').font = { bold: true, size: 14 };
+  const period = opts.from || opts.to ? ` — ${opts.from || '…'} to ${opts.to || '…'}` : '';
+  sum.getCell('A1').value = `TripleW revenues${period || ' — daily ERP report'}`; sum.getCell('A1').font = { bold: true, size: 14 };
   sum.getCell('A2').value = `Generated ${stamp} (Brussels) from the ERP`;
-  sum.getCell('A5').value = 'USD → EUR rate used for every non-EUR amount'; sum.getCell('C5').value = rate;
-  sum.getCell('C5').numFmt = '0.0000';
+  if (opts.invoiceFx) {
+    sum.getCell('A5').value = `EUR = each invoice's own rate (its invoice date); open orders at the rate of the order date${noRate ? ` — ${noRate} without a rate, not counted` : ''}`;
+  } else {
+    sum.getCell('A5').value = 'USD → EUR rate used for every non-EUR amount'; sum.getCell('C5').value = rate;
+    sum.getCell('C5').numFmt = '0.0000';
+  }
   sum.getCell('A7').value = 'Invoiced (EUR)';
   sum.getCell('B7').value = { formula: `SUM(${INV('H')})`, result: invoiced };
   sum.getCell('A8').value = 'Orders not yet invoiced (EUR)';
@@ -266,9 +305,9 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
   sum.getCell('A9').value = 'Revenues = invoiced + orders not yet invoiced (EUR)'; sum.getCell('A9').font = { bold: true };
   sum.getCell('B9').value = { formula: 'B7+B8', result: round2(invoiced + openEur) }; sum.getCell('B9').font = { bold: true };
   sum.getCell('A10').value = 'Invoiced and paid (EUR)';
-  sum.getCell('B10').value = { formula: `SUMIFS(${INV('H')},${INV('L')},1)`, result: round2(invoices.filter(r => r.paid).reduce((s, r) => s + eur(r.currency, r.amount), 0)) };
+  sum.getCell('B10').value = { formula: `SUMIFS(${INV('H')},${INV('L')},1)`, result: round2(invoices.filter(r => r.paid).reduce((s, r) => s + ev(r), 0)) };
   sum.getCell('A11').value = 'Invoiced, not yet paid (EUR)';
-  sum.getCell('B11').value = { formula: 'B7-B10', result: round2(invoiced - invoices.filter(r => r.paid).reduce((s, r) => s + eur(r.currency, r.amount), 0)) };
+  sum.getCell('B11').value = { formula: 'B7-B10', result: round2(invoiced - invoices.filter(r => r.paid).reduce((s, r) => s + ev(r), 0)) };
   for (const a of ['B7', 'B8', 'B9', 'B10', 'B11']) sum.getCell(a).numFmt = '#,##0';
 
   // Distribution tables: key lists are values, amounts are SUMIFS formulas
@@ -277,8 +316,8 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
   const sorted = (keys: Iterable<string>, byAmount?: (k: string) => number) =>
     [...new Set(keys)].sort(byAmount ? (a, b) => byAmount(b) - byAmount(a) : undefined);
   const amountBy = (field: 'region' | 'customer' | 'quarter') => (k: string) =>
-    invoices.filter(x => x[field] === k).reduce((s, x) => s + eur(x.currency, x.amount), 0) +
-    open.filter(x => x[field] === k).reduce((s, x) => s + eur(x.currency, x.amount), 0);
+    invoices.filter(x => x[field] === k).reduce((s, x) => s + ev(x), 0) +
+    open.filter(x => x[field] === k).reduce((s, x) => s + ev(x), 0);
   tables.push({ title: 'By region', keys: sorted([...invoices.map(x => x.region), ...open.map(x => x.region)], amountBy('region')), invCol: 'J', linCol: 'L' });
   tables.push({ title: 'By customer', keys: sorted([...invoices.map(x => x.customer), ...open.map(x => x.customer)], amountBy('customer')), invCol: 'B', linCol: 'C' });
   tables.push({ title: 'By quarter', keys: sorted([...invoices.map(x => x.quarter), ...open.map(x => x.quarter)]), invCol: 'K', linCol: 'M' });
@@ -290,8 +329,8 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
     const first = r + 1;
     for (const k of t.keys) {
       r++;
-      const invAmt = round2(invoices.filter(x => (t.title === 'By region' ? x.region : t.title === 'By customer' ? x.customer : x.quarter) === k).reduce((s, x) => s + eur(x.currency, x.amount), 0));
-      const opAmt = round2(open.filter(x => (t.title === 'By region' ? x.region : t.title === 'By customer' ? x.customer : x.quarter) === k).reduce((s, x) => s + eur(x.currency, x.amount), 0));
+      const invAmt = round2(invoices.filter(x => (t.title === 'By region' ? x.region : t.title === 'By customer' ? x.customer : x.quarter) === k).reduce((s, x) => s + ev(x), 0));
+      const opAmt = round2(open.filter(x => (t.title === 'By region' ? x.region : t.title === 'By customer' ? x.customer : x.quarter) === k).reduce((s, x) => s + ev(x), 0));
       sum.getCell(`A${r}`).value = k;
       sum.getCell(`B${r}`).value = { formula: `SUMIFS(${INV('H')},${INV(t.invCol)},$A${r})`, result: invAmt };
       sum.getCell(`C${r}`).value = { formula: `SUMIFS(${LIN('J')},${LIN(t.linCol)},$A${r})`, result: opAmt };
@@ -309,8 +348,8 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
   }
 
   // Checks
-  const unmatched = round2(invoices.filter(x => x.region === 'Unmatched').reduce((s, x) => s + eur(x.currency, x.amount), 0) +
-    open.filter(x => x.region === 'Unmatched').reduce((s, x) => s + eur(x.currency, x.amount), 0));
+  const unmatched = round2(invoices.filter(x => x.region === 'Unmatched').reduce((s, x) => s + ev(x), 0) +
+    open.filter(x => x.region === 'Unmatched').reduce((s, x) => s + ev(x), 0));
   sum.getCell(`A${r}`).value = 'Checks'; sum.getCell(`A${r}`).font = { bold: true };
   const checkRows: Array<[string, string, boolean]> = [];
   const names = ['Region table total = revenues', 'Customer table total = revenues', 'Quarter table total = revenues'];
@@ -328,7 +367,7 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR): Promise<{ bu
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   const tablesOk = true; // tables are built from the same rows, so they tie by construction
-  return { buffer, totals: { invoiced, open: openEur, total: round2(invoiced + openEur), unmatched, checksOk: tablesOk && unmatched < 0.5 } };
+  return { buffer, totals: { invoiced, open: openEur, total: round2(invoiced + openEur), unmatched, checksOk: tablesOk && unmatched < 0.5, no_rate: noRate, invoice_count: invoices.length, open_count: open.length } };
 }
 
 // ── Email ──────────────────────────────────────────────────────────────────

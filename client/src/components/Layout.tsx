@@ -5,7 +5,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import {
   LayoutDashboard, Users, Truck, FileText, ShoppingCart,
   LogOut, Menu, Shield, Warehouse, Briefcase, BarChart3,
-  Settings, Sun, Moon, BellRing, Receipt, Wallet, Building2, PackageOpen, Cpu, Archive, ShoppingBag, Loader2,
+  Settings, Sun, Moon, BellRing, Receipt, Wallet, Building2, PackageOpen, Cpu, Archive, ShoppingBag, Loader2, Sparkles,
 } from 'lucide-react';
 import api from '../lib/api';
 
@@ -135,6 +135,12 @@ export default function Layout() {
               </NavLink>
             ))}
             {user?.role === 'admin' && (
+              <NavLink to="/ask" onClick={() => setSidebarOpen(false)} className={navClass}>
+                <Sparkles size={20} />
+                Ask AI
+              </NavLink>
+            )}
+            {user?.role === 'admin' && (
               <NavLink
                 to="/admin/users"
                 onClick={() => setSidebarOpen(false)}
@@ -164,6 +170,12 @@ export default function Layout() {
           </button>
           <div className="lg:flex-1" />
           <div className="flex items-center gap-3">
+            {user?.role === 'admin' && (
+              <Link to="/ask" title="Ask a question about your data — the answer is prepared by AI"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 text-sm font-medium hover:bg-primary-100">
+                <Sparkles size={16} /> Ask AI
+              </Link>
+            )}
             <button
               onClick={toggleTheme}
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}

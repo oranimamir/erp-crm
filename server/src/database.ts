@@ -182,8 +182,51 @@ class DatabaseWrapper {
     }
   }
 
+  private sqlModule: any = null;
+  private readOnly: any = null;   // better-sqlite3 read-only connection (Ask AI)
+
+  /**
+   * A query that can only READ (Ask AI): a second connection opened read-only, so SQLite
+   * itself refuses any write (sql.js: the query runs on a throw-away copy). One statement only.
+   */
+  readOnlyQuery(sql: string, maxRows = 500): { columns: string[]; rows: Record<string, any>[]; truncated: boolean } {
+    if (this.native) {
+      if (!this.readOnly) {
+        const Better = require('better-sqlite3');
+        this.readOnly = new Better(dbPath, { readonly: true, fileMustExist: true });
+        this.readOnly.pragma('query_only = ON');
+        this.readOnly.pragma('busy_timeout = 5000');
+      }
+      const stmt = this.readOnly.prepare(sql);
+      if (!stmt.reader) throw new Error('Only queries that read data are allowed');
+      const rows: Record<string, any>[] = [];
+      let truncated = false;
+      for (const r of stmt.iterate()) {
+        if (rows.length >= maxRows) { truncated = true; break; }
+        rows.push(r);
+      }
+      return { columns: stmt.columns().map((c: any) => c.name), rows, truncated };
+    }
+    const copy = new this.sqlModule.Database(this.sqlDb.export());
+    this.enableForeignKeys();
+    try {
+      const stmt = copy.prepare(sql);
+      const columns: string[] = stmt.getColumnNames();
+      if (!columns.length) { stmt.free(); throw new Error('Only queries that read data are allowed'); }
+      const rows: Record<string, any>[] = [];
+      let truncated = false;
+      while (stmt.step()) {
+        if (rows.length >= maxRows) { truncated = true; break; }
+        rows.push(stmt.getAsObject());
+      }
+      stmt.free();
+      return { columns, rows, truncated };
+    } finally { copy.close(); }
+  }
+
   private async initSqlJs() {
     const SQL = await initSqlJs();
+    this.sqlModule = SQL;
 
     // Try loading main DB, then backups, then start fresh
     const candidates: string[] = [];
@@ -275,6 +318,8 @@ class DatabaseWrapper {
 
   /** Shutdown only: sql.js writes the file; better-sqlite3 folds the WAL into the main file. */
   flushSync(): boolean {
+    // The read-only reader would keep the WAL from being folded in
+    if (this.readOnly) { try { this.readOnly.close(); } catch {} this.readOnly = null; }
     if (this.native) {
       // Fold the WAL in and drop it: the file left behind is complete on its
       // own, so any engine (or an older deploy on sql.js) reads it whole
@@ -1585,6 +1630,23 @@ export async function initializeDatabase() {
       cost_usd REAL
     )
   `);
+
+  // Ask AI (admin): questions, answers, files made, queries used — kept 3 months
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ask_queries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      question TEXT NOT NULL,
+      answer TEXT,
+      error TEXT,
+      files TEXT,
+      queries TEXT,
+      cost_usd REAL,
+      emailed_to TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    )
+  `);
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ask_queries_user ON ask_queries(user_id, id)`); } catch (e) { migrationNote(e); }
 
   // VAT audit log table
   db.exec(`

@@ -8,6 +8,7 @@ import { lazyPage } from './lib/lazyPage';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 const CustomersPage = lazyPage(() => import('./pages/CustomersPage'));
+const AskPage = lazyPage(() => import('./pages/AskPage'));
 const CustomerDetailPage = lazyPage(() => import('./pages/CustomerDetailPage'));
 const SuppliersPage = lazyPage(() => import('./pages/SuppliersPage'));
 const SupplierDetailPage = lazyPage(() => import('./pages/SupplierDetailPage'));
@@ -85,6 +86,7 @@ export default function App() {
               <Route path="/packing-lists/:id" element={<PackingListPage />} />
               <Route path="/triplew" element={<TripleWDetailsPage />} />
               <Route path="/archive" element={<ArchivePage />} />
+              <Route path="/ask" element={<AskPage />} />
               <Route path="/invoices/documents/new" element={<InvoiceDocumentPage />} />
               <Route path="/invoices/documents/:id" element={<InvoiceDocumentPage />} />
               <Route path="/shipments" element={<ShipmentsPage />} />

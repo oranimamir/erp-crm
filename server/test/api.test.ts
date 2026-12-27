@@ -270,6 +270,21 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal((fixed.wire_transfers || [])[0]?.eur_amount, 900);
     });
 
+    test('ask ai: admin only, explains when AI is not set up, history listed', async () => {
+      const r = await s.send('POST', '/api/ask', { question: 'What was the revenue in March 2026?' });
+      assert.equal(r.status, 400);
+      assert.match((await r.json()).error, /not set up/);
+      assert.equal((await s.send('POST', '/api/ask', { question: '' })).status, 400);
+      const hist = await s.json('/api/ask/history');
+      assert.ok(Array.isArray(hist) && hist[0].question.includes('March 2026') && hist[0].error);
+      const { isBlockedSql } = await import('../src/lib/askAi.js');
+      assert.ok(isBlockedSql('SELECT * FROM user_sessions'));
+      assert.ok(isBlockedSql('SELECT password_hash FROM users'));
+      assert.ok(isBlockedSql('DELETE FROM invoices'));
+      assert.ok(isBlockedSql("ATTACH 'x.db' AS x"));
+      assert.equal(isBlockedSql('SELECT SUM(amount) FROM invoices'), null);
+    });
+
     test('personal data: found everywhere, exported, anonymised — accounting records kept', async () => {
       const email = `jan.peeters.${engine}@example.test`;
       const c = await (await s.send('POST', '/api/customers', { name: `Peeters BV ${engine}`, email, phone: '0476' })).json();

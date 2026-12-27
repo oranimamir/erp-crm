@@ -18,7 +18,7 @@ const ERASABLE = new Set([
   'customers', 'suppliers', 'customer_document_profiles', 'user_invitations', 'activity_log', 'security_events',
   'archived_files', 'app_settings', 'status_history', 'supplier_documents', 'non_commercial_operations', 'operations',
   'technology_operations', 'purchase_operations', 'supplier_aliases', 'demo_supplier_mappings', 'batches',
-  'supplier_not_duplicates', 'vat_audit_log',
+  'supplier_not_duplicates', 'vat_audit_log', 'ask_queries',
 ]);
 /** Saved readings / copies that can be made again — rows are deleted */
 const CACHE = new Set(['party_extractions', 'invoice_extractions', 'invoice_texts', 'invoice_triage', 'login_otps', 'user_sessions']);
