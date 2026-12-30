@@ -262,12 +262,17 @@ for (const engine of ['native', 'sqljs'] as const) {
       await s.sql([
         ['UPDATE invoices SET fx_rate = 0.95, eur_amount = 950 WHERE id = ?', [inv.id]],
         ['UPDATE wire_transfers SET fx_rate = 0.95, eur_amount = 950 WHERE id = ?', [wt.id]],
+        ['UPDATE invoices SET payment_date = ? WHERE id = ?', ['2026-02-09', inv.id]], // differs from the wire
       ]);
       await s.send('POST', '/api/health/fx-repair', {});
       const fixed = await s.json(`/api/invoices/${inv.id}`);
       assert.equal(fixed.fx_rate, 0.9);
       assert.equal(fixed.eur_amount, 900);
       assert.equal((fixed.wire_transfers || [])[0]?.eur_amount, 900);
+      // The wire date is the payment date
+      assert.equal(fixed.payment_date, '2026-03-01');
+      await s.send('POST', `/api/invoices/${inv.id}/wire-transfers`, { amount: 10, currency: 'USD', payment_date: '2026-02-20' });
+      assert.equal((await s.json(`/api/invoices/${inv.id}`)).payment_date, '2026-02-20'); // earliest wire, even on a paid invoice
     });
 
     test('ask ai: admin only, explains when AI is not set up, history listed', async () => {
@@ -277,6 +282,16 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal((await s.send('POST', '/api/ask', { question: '' })).status, 400);
       const hist = await s.json('/api/ask/history');
       assert.ok(Array.isArray(hist) && hist[0].question.includes('March 2026') && hist[0].error);
+      // A reply joins the conversation of the answer it replies to; an unknown one → 404
+      const first = hist[0];
+      await s.send('POST', '/api/ask', { question: 'Split it by month', reply_to: first.id });
+      const h2 = await s.json('/api/ask/history');
+      const reply = h2.find((x: any) => x.question === 'Split it by month');
+      assert.equal(reply.thread_id, first.id);
+      assert.equal((await s.send('POST', '/api/ask', { question: 'And in April?', reply_to: 999999 })).status, 404);
+      // Deleting the first question deletes its replies
+      await s.send('DELETE', `/api/ask/${first.id}`);
+      assert.ok(!(await s.json('/api/ask/history')).some((x: any) => x.id === reply.id));
       const { isBlockedSql } = await import('../src/lib/askAi.js');
       assert.ok(isBlockedSql('SELECT * FROM user_sessions'));
       assert.ok(isBlockedSql('SELECT password_hash FROM users'));

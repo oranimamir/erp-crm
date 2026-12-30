@@ -17,7 +17,7 @@ import { todayISO } from '../lib/today.js';
 import { sendPaymentReceivedEmail } from '../lib/paymentEmail.js';
 import { computeTotals, lotsOf, type DocumentData } from '../lib/document-pdf.js';
 import { balancesFor, withBalances } from '../lib/invoiceBalance.js';
-import { archiveWireFileIfUnused, markPaidByWire, withPaidTogether, withSplitInfo, newSplitGroup, openItemsForCustomer, suggestSplit, allocate } from '../lib/wireSplit.js';
+import { alignPaymentDates, archiveWireFileIfUnused, markPaidByWire, withPaidTogether, withSplitInfo, newSplitGroup, openItemsForCustomer, suggestSplit, allocate } from '../lib/wireSplit.js';
 import { ensureAmountCheckTable, amountCheckOverview, startAmountCheck, applyAmountCheck, keepAmountCheck } from '../lib/invoiceAmountCheck.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -996,10 +996,7 @@ router.put('/:id/wire-transfers/:transferId', async (req: Request, res: Response
   const { fx_rate, eur_amount } = await wireEur(invoice, amount, currency, date || todayISO());
   db.prepare('UPDATE wire_transfers SET amount = ?, currency = ?, transfer_date = ?, bank_reference = ?, fx_rate = ?, eur_amount = ? WHERE id = ?')
     .run(amount, currency, date || wt.transfer_date, ref, fx_rate, eur_amount, wt.id);
-  if (date && invoice.status === 'paid') {
-    const first = db.prepare('SELECT MIN(transfer_date) d FROM wire_transfers WHERE invoice_id = ?').get(invoice.id) as any;
-    if (first?.d) db.prepare('UPDATE invoices SET payment_date = ? WHERE id = ?').run(first.d, invoice.id);
-  }
+  if (date) alignPaymentDates(invoice.id);
   const balance = balancesFor([invoice]).get(Number(invoice.id)) || { paid_amount: null, outstanding: null };
   const row = db.prepare('SELECT * FROM wire_transfers WHERE id = ?').get(wt.id) as any;
   res.json({ ...row, invoice_amount: invoice.amount, invoice_currency: (invoice.currency || 'USD').toUpperCase(), ...balance });
@@ -1026,6 +1023,8 @@ router.delete('/:id/wire-transfers/:transferId', (req: Request, res: Response) =
   // wire transfer is removed — otherwise the invoice stays paid (and the operation completed).
   const remaining = (db.prepare('SELECT COUNT(*) as count FROM wire_transfers WHERE invoice_id = ?').get(req.params.id) as any).count;
 
+  // Wires left: the payment date follows the earliest of them
+  if (remaining > 0) alignPaymentDates(Number(req.params.id));
   if (remaining === 0) {
     // Revert invoice to sent and clear payment_date
     db.prepare(`UPDATE invoices SET status='sent', payment_date=NULL, updated_at=datetime('now') WHERE id=?`).run(req.params.id);

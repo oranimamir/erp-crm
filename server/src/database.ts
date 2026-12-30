@@ -1647,6 +1647,8 @@ export async function initializeDatabase() {
     )
   `);
   try { db.exec(`CREATE INDEX IF NOT EXISTS idx_ask_queries_user ON ask_queries(user_id, id)`); } catch (e) { migrationNote(e); }
+  // A reply to an answer: the first question of its conversation
+  try { db.exec(`ALTER TABLE ask_queries ADD COLUMN thread_id INTEGER`); } catch (e) { migrationNote(e); }
 
   // VAT audit log table
   db.exec(`

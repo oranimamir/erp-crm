@@ -67,6 +67,7 @@ import { purgeOldArchive, ARCHIVE_KEEP_DAYS } from './lib/archive.js';
 import { securityLog, pruneSecurityLog } from './lib/securityLog.js';
 import { startRevenueReportScheduler } from './lib/revenueReport.js';
 import { repairStoredFx } from './lib/fxRepair.js';
+import { alignPaymentDates } from './lib/wireSplit.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -241,10 +242,13 @@ backfillEmployeeExpensesHash();
 // Amounts in another currency with no EUR value, or one taken 1:1 when a rate lookup
 // failed, get the rate of their date — 1 minute after startup, then hourly (lib/fxRepair.ts)
 setTimeout(() => { void repairStoredFx(); }, 60_000).unref();
+// The wire date is the payment date: paid invoices whose payment date is not their earliest wire's are put on it
+try { alignPaymentDates(); } catch (e: any) { console.warn('[payment-dates] failed:', e?.message || e); }
 cron.schedule('17 * * * *', () => {
   void repairStoredFx()
     .then(() => backfillDemoInvoicesFx())
     .then(() => repairExpenseFx())
+    .then(() => { alignPaymentDates(); })
     .catch((err: any) => console.warn('[fx-repair] hourly run failed:', err?.message || err));
 });
 

@@ -22,7 +22,7 @@ router.use((req: Request, res: Response, next) => {
 
 const parse = (s: any, fallback: any) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
 const shape = (r: any) => ({
-  id: r.id, question: r.question, answer: r.answer, error: r.error, created_at: r.created_at,
+  id: r.id, thread_id: r.thread_id || r.id, question: r.question, answer: r.answer, error: r.error, created_at: r.created_at,
   files: (parse(r.files, []) as AskFile[]).map((f, i) => ({ name: f.name, url: `/ask/${r.id}/files/${i + 1}` })),
   queries: parse(r.queries, []), cost_usd: r.cost_usd, emailed_to: r.emailed_to ? maskEmail(r.emailed_to) : null,
 });
@@ -63,13 +63,20 @@ router.post('/', async (req: Request, res: Response) => {
   const wantEmail = req.body?.email === true || /\b(send|e-?mail|mail)\b[^.?!]*\bme\b/i.test(question);
   const userId = Number(req.user!.userId);
 
-  const id = Number(db.prepare(`INSERT INTO ask_queries (user_id, question) VALUES (?, ?)`).run(userId, question).lastInsertRowid);
+  // A reply continues the conversation of the answer it replies to; a new question starts fresh
+  let threadId: number | null = null;
+  if (req.body?.reply_to != null) {
+    const parent = db.prepare('SELECT id, thread_id FROM ask_queries WHERE id = ? AND user_id = ?').get(Number(req.body.reply_to), userId) as any;
+    if (!parent) { res.status(404).json({ error: 'The answer you replied to is gone' }); return; }
+    threadId = parent.thread_id || parent.id;
+  }
+  const history = threadId == null ? [] : (db.prepare(`SELECT question, answer, queries FROM ask_queries
+    WHERE user_id = ? AND (id = ? OR thread_id = ?) AND answer IS NOT NULL ORDER BY id`).all(userId, threadId, threadId) as any[])
+    .map(h => ({ question: h.question, answer: h.answer, sql: (parse(h.queries, []) as any[]).filter(q => !q.error).map(q => String(q.sql)) }));
+  const id = Number(db.prepare(`INSERT INTO ask_queries (user_id, question, thread_id) VALUES (?, ?, ?)`).run(userId, question, threadId).lastInsertRowid);
   securityLog('ai_question', question.slice(0, 200), { req });
-  // A follow-up question can refer to the last few answers
-  const history = (db.prepare(`SELECT question, answer FROM ask_queries WHERE user_id = ? AND id < ? AND answer IS NOT NULL
-    AND datetime(created_at) > datetime('now', '-2 hours') ORDER BY id DESC LIMIT 3`).all(userId, id) as any[]).reverse();
   try {
-    const result = await askQuestion(question, id, req.body?.follow_up === false ? [] : history);
+    const result = await askQuestion(question, id, history);
     let emailedTo: string | null = null;
     let emailError: string | null = null;
     if (wantEmail) {
@@ -93,7 +100,11 @@ router.post('/', async (req: Request, res: Response) => {
 });
 
 router.get('/history', (req: Request, res: Response) => {
-  const rows = db.prepare(`SELECT * FROM ask_queries WHERE user_id = ? ORDER BY id DESC LIMIT 50`).all(Number(req.user!.userId)) as any[];
+  // The 30 latest conversations, each with all its replies
+  const uid = Number(req.user!.userId);
+  const rows = db.prepare(`SELECT * FROM ask_queries WHERE user_id = ? AND COALESCE(thread_id, id) IN (
+      SELECT COALESCE(thread_id, id) AS t FROM ask_queries WHERE user_id = ? GROUP BY t ORDER BY MAX(id) DESC LIMIT 30)
+    ORDER BY id DESC`).all(uid, uid) as any[];
   res.json(rows.map(shape));
 });
 
@@ -107,14 +118,19 @@ router.get('/:id/files/:n', (req: Request, res: Response) => {
   res.download(abs, f.name);
 });
 
+/** Deletes one question — the first question of a conversation deletes the whole conversation */
 router.delete('/:id', (req: Request, res: Response) => {
-  const row = db.prepare('SELECT * FROM ask_queries WHERE id = ? AND user_id = ?').get(Number(req.params.id), Number(req.user!.userId)) as any;
+  const uid = Number(req.user!.userId);
+  const row = db.prepare('SELECT * FROM ask_queries WHERE id = ? AND user_id = ?').get(Number(req.params.id), uid) as any;
   if (!row) { res.status(404).json({ error: 'Not found' }); return; }
-  for (const f of parse(row.files, []) as AskFile[]) {
-    if (/^[a-zA-Z0-9._-]+$/.test(f.stored)) { try { fs.unlinkSync(path.join(ASK_DIR, f.stored)); } catch { /* gone */ } }
+  const rows = row.thread_id ? [row] : db.prepare('SELECT * FROM ask_queries WHERE user_id = ? AND (id = ? OR thread_id = ?)').all(uid, row.id, row.id) as any[];
+  for (const r of rows) {
+    for (const f of parse(r.files, []) as AskFile[]) {
+      if (/^[a-zA-Z0-9._-]+$/.test(f.stored)) { try { fs.unlinkSync(path.join(ASK_DIR, f.stored)); } catch { /* gone */ } }
+    }
+    db.prepare('DELETE FROM ask_queries WHERE id = ?').run(r.id);
   }
-  db.prepare('DELETE FROM ask_queries WHERE id = ?').run(row.id);
-  res.json({ ok: true });
+  res.json({ ok: true, deleted: rows.map(r => r.id) });
 });
 
 /** Retention: questions, answers and their files after 3 months */

@@ -25,12 +25,33 @@ export function archiveWireFileIfUnused(filePath: string | null | undefined, met
 }
 
 /** Invoice paid by a wire: status → paid (+ history), a delivered operation → completed. Already-paid invoices are left alone. */
+/**
+ * The date on the wire transfer is the date the invoice was paid (user rule). A paid invoice with wires
+ * gets the earliest wire's date as its payment date — one invoice, or all of them (startup, hourly).
+ * Returns how many invoices were changed.
+ */
+export function alignPaymentDates(invoiceId?: number): number {
+  const rows = db.prepare(`SELECT i.id, i.invoice_number, i.payment_date, MIN(wt.transfer_date) AS wire_date
+    FROM invoices i JOIN wire_transfers wt ON wt.invoice_id = i.id
+    WHERE i.status = 'paid' AND wt.transfer_date IS NOT NULL AND wt.transfer_date != ''${invoiceId != null ? ' AND i.id = ?' : ''}
+    GROUP BY i.id HAVING COALESCE(i.payment_date, '') != wire_date`).all(...(invoiceId != null ? [invoiceId] : [])) as any[];
+  const upd = db.prepare(`UPDATE invoices SET payment_date = ?, updated_at = datetime('now') WHERE id = ?`);
+  for (const r of rows) upd.run(r.wire_date, r.id);
+  if (rows.length && invoiceId == null) {
+    console.log(`[payment-dates] ${rows.length} invoice(s) put on their wire date: ` +
+      rows.slice(0, 20).map(r => `${r.invoice_number} ${r.payment_date || '—'} → ${r.wire_date}`).join(', '));
+  }
+  return rows.length;
+}
+
 export function markPaidByWire(invoice: any, paymentDate: string, userId: number | null, note = 'Auto-paid via wire transfer upload'): void {
   if (invoice.status !== 'paid') {
     db.prepare(`UPDATE invoices SET status='paid', payment_date=?, updated_at=datetime('now') WHERE id=?`).run(paymentDate, invoice.id);
     db.prepare(`INSERT INTO status_history (entity_type, entity_id, old_status, new_status, changed_by, notes) VALUES ('invoice', ?, ?, 'paid', ?, ?)`)
       .run(invoice.id, invoice.status, userId, note);
   }
+  // The wire date is the real payment date (user rule): the invoice's payment date = its earliest wire
+  alignPaymentDates(invoice.id);
   if (invoice.operation_id) {
     const op = db.prepare('SELECT status FROM operations WHERE id = ?').get(invoice.operation_id) as any;
     if (op?.status === 'delivered') db.prepare(`UPDATE operations SET status='completed', updated_at=datetime('now') WHERE id=?`).run(invoice.operation_id);

@@ -60,7 +60,7 @@ const NOTES = `Business: TripleW (TripleW BV in Belgium = entity BE, TripleW NL 
 
 Key tables and rules:
 - invoices: customer invoices (type = 'customer') and a few supplier ones (type = 'supplier'). amount + currency as issued; eur_amount = EUR value at the rate of the invoice date (NULL = no rate yet; for EUR invoices use amount). EUR value: CASE WHEN UPPER(COALESCE(currency,'USD')) = 'EUR' THEN amount ELSE eur_amount END. Revenue = customer invoices with status NOT IN ('draft','cancelled'); status 'paid' / 'paid_with_other' = paid. invoice_date is YYYY-MM-DD. quantity_mt = tonnage. operation_id → operations; technology_operation_id set = technology (reimbursement) invoice.
-- wire_transfers: payments received on invoices (invoice_id, amount, currency — blank = the invoice's, transfer_date, eur_amount). split_group = one payment shared by several invoices.
+- wire_transfers: payments received on invoices (invoice_id, amount, currency — blank = the invoice's, transfer_date, eur_amount). split_group = one payment shared by several invoices. The wire's transfer_date IS the date the invoice was paid (the invoice's payment_date is kept equal to its earliest wire); for "when was it paid / received in a period" use wire_transfers.transfer_date, and invoices.payment_date only for paid invoices with no wire.
 - operations: sales operations (operation_number SO<entity><year>…, category 'blending' | 'trading', status, customer_id, order_id, operation_date, country).
 - orders + order_items: customer orders (orders.type = 'customer') and purchase orders to suppliers (type = 'supplier'); order_items has description (product), quantity, unit (tons / kg / lbs), unit_price, currency, total.
 - demo_invoices = SUPPLIER INVOICES (costs). domain: 'demo' = company / demo expenses, 'sales' = sales activities (purchases for operations), 'project' = technology project expenses. supplier, category, issue_date (YYYY-MM-DD), month (YYYY-MM), amount = NET amount in currency, vat_amount, eur_amount = net in EUR (EUR invoices may have it NULL: use amount). line_items is JSON text of the invoice lines.
@@ -130,7 +130,7 @@ const safeName = (s: string) => (String(s || 'Report').replace(/[^a-zA-Z0-9 ._-]
 const isDay = (s: any) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
 /** Asks Claude; `queryId` names the files it makes. Throws on API / budget errors. */
-export async function askQuestion(question: string, queryId: number, history: Array<{ question: string; answer: string }> = []): Promise<AskResult> {
+export async function askQuestion(question: string, queryId: number, history: Array<{ question: string; answer: string; sql?: string[] }> = []): Promise<AskResult> {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('NO_API_KEY');
   fs.mkdirSync(ASK_DIR, { recursive: true });
   const files: AskFile[] = [];
@@ -142,8 +142,10 @@ export async function askQuestion(question: string, queryId: number, history: Ar
     { type: 'text', text: `Database tables (columns):\n${schemaText()}`, cache_control: { type: 'ephemeral' } },
   ];
   const messages: any[] = [];
-  for (const h of history.slice(-3)) {
-    messages.push({ role: 'user', content: h.question }, { role: 'assistant', content: h.answer });
+  // The earlier questions and answers of this conversation (a reply to an answer)
+  for (const h of history.slice(-8)) {
+    const how = h.sql?.length ? `\n\n[Looked up with: ${h.sql.slice(0, 4).map(q => q.slice(0, 600)).join(' ;; ')}]` : '';
+    messages.push({ role: 'user', content: h.question }, { role: 'assistant', content: h.answer + how });
   }
   messages.push({ role: 'user', content: question });
 
