@@ -205,7 +205,21 @@ export interface RevenueWorkbookOptions {
   invoiceFx?: boolean;
 }
 
-export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR, opts: RevenueWorkbookOptions = {}): Promise<{ buffer: Buffer; totals: { invoiced: number; open: number; total: number; unmatched: number; checksOk: boolean; no_rate: number; invoice_count: number; open_count: number } }> {
+/** EUR per year: `invoiced` by invoice date, `ordered` (orders not yet invoiced) by order date */
+export interface YearSplit { invoiced: Record<string, number>; ordered: Record<string, number> }
+
+/** Email rows "Invoiced 2025", "Invoiced 2026", …, "Ordered 2026", … — years at zero left out */
+export function yearRows(split: YearSplit): Array<{ label: string; amount: number }> {
+  const rows: Array<{ label: string; amount: number }> = [];
+  const add = (label: string, m: Record<string, number>) => {
+    for (const y of Object.keys(m).sort()) if (Math.abs(m[y]) >= 0.5) rows.push({ label: `${label} ${y}`, amount: m[y] });
+  };
+  add('Invoiced', split.invoiced);
+  add('Ordered', split.ordered);
+  return rows;
+}
+
+export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR, opts: RevenueWorkbookOptions = {}): Promise<{ buffer: Buffer; totals: { invoiced: number; open: number; total: number; unmatched: number; checksOk: boolean; no_rate: number; invoice_count: number; open_count: number; by_year: YearSplit } }> {
   const all = collectRevenueData();
   const inRange = (d: string | null) => (!opts.from || (!!d && d >= opts.from)) && (!opts.to || (!!d && d <= opts.to));
   const invoices = all.invoices.filter(r => inRange(r.invoice_date));
@@ -367,7 +381,11 @@ export async function buildRevenueWorkbook(rate = DEFAULT_USD_EUR, opts: Revenue
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   const tablesOk = true; // tables are built from the same rows, so they tie by construction
-  return { buffer, totals: { invoiced, open: openEur, total: round2(invoiced + openEur), unmatched, checksOk: tablesOk && unmatched < 0.5, no_rate: noRate, invoice_count: invoices.length, open_count: open.length } };
+  // Split by year: invoices by invoice date, orders not yet invoiced by order date
+  const by_year: YearSplit = { invoiced: {}, ordered: {} };
+  for (const r of invoices) { const y = (r.invoice_date || '').slice(0, 4) || 'no date'; by_year.invoiced[y] = round2((by_year.invoiced[y] || 0) + ev(r)); }
+  for (const r of open) { const y = (r.order_date || '').slice(0, 4) || 'no date'; by_year.ordered[y] = round2((by_year.ordered[y] || 0) + ev(r)); }
+  return { buffer, totals: { invoiced, open: openEur, total: round2(invoiced + openEur), unmatched, checksOk: tablesOk && unmatched < 0.5, no_rate: noRate, invoice_count: invoices.length, open_count: open.length, by_year } };
 }
 
 // ── Email ──────────────────────────────────────────────────────────────────
@@ -394,8 +412,7 @@ export async function sendRevenueReport(settings = getRevenueReportSettings()): 
       <div style="font-family:Lato,Arial,sans-serif;color:#1e293b;max-width:560px">
         <h2 style="margin:0 0 12px">TripleW revenues — ${day}</h2>
         <table style="border-collapse:collapse;font-size:14px">
-          <tr><td style="padding:4px 16px 4px 0">Invoiced</td><td style="text-align:right"><b>${eurFmt(totals.invoiced)}</b></td></tr>
-          <tr><td style="padding:4px 16px 4px 0">Orders not yet invoiced</td><td style="text-align:right"><b>${eurFmt(totals.open)}</b></td></tr>
+          ${yearRows(totals.by_year).map(r => `<tr><td style="padding:4px 16px 4px 0">${r.label}</td><td style="text-align:right"><b>${eurFmt(r.amount)}</b></td></tr>`).join('')}
           <tr><td style="padding:4px 16px 4px 0;border-top:1px solid #cbd5e1">Revenues</td><td style="text-align:right;border-top:1px solid #cbd5e1"><b>${eurFmt(totals.total)}</b></td></tr>
         </table>
         <p style="font-size:13px;color:#475569">USD converted at ${settings.usd_eur} to EUR. ${totals.checksOk ? 'All checks passed.' : `<b>Check the Summary tab:</b> ${eurFmt(totals.unmatched)} has no region.`}
