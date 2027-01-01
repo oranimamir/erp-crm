@@ -334,6 +334,40 @@ for (const engine of ['native', 'sqljs'] as const) {
       assert.equal(list.data.length, 1);
     });
 
+    test('startup repair: an old invoices_old reference keeps the wires; rows stranded by the earlier repair come back once', async () => {
+      const wireTable = (name: string) => `CREATE TABLE ${name} (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL, amount REAL NOT NULL,
+        transfer_date TEXT NOT NULL, bank_reference TEXT, status TEXT NOT NULL DEFAULT 'pending', approved_by INTEGER, approved_at TEXT, rejection_reason TEXT,
+        file_path TEXT, file_name TEXT, notes TEXT, fx_rate REAL, eur_amount REAL, currency TEXT, split_group TEXT, split_total REAL, later_column TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (invoice_id) REFERENCES "invoices_old"(id) ON DELETE RESTRICT)`;
+      const r = await s.send('POST', '/api/customers', { name: `Repair ${engine}` });
+      const customer = (await r.json()).id;
+      const invoice = 90001;
+      const wires = async () => (await s.json(`/api/invoices/${invoice}/wire-transfers`) as any[])
+        .map(w => [w.amount, w.bank_reference, w.split_group]).sort((a, b) => a[0] - b[0]);
+
+      // A database from before the repair: its wires must survive it
+      await s.sql([
+        [`INSERT INTO invoices (id, invoice_number, customer_id, type, amount, currency, status, invoice_date) VALUES (?, 'REPAIR-1', ?, 'customer', 1000, 'EUR', 'paid', '2026-01-10')`, [invoice, customer]],
+        ['DROP TABLE wire_transfers'],
+        [wireTable('wire_transfers')],
+        [`INSERT INTO wire_transfers (id, invoice_id, amount, transfer_date, bank_reference, split_group, split_total) VALUES (501, ?, 100, '2026-01-12', 'A', 'g1', 300)`, [invoice]],
+      ]);
+      assert.deepEqual(await wires(), [[100, 'A', 'g1']]);
+
+      // The half-done state the earlier repair left: 501 has a taken id, 502 was entered again by hand, 503 is free, 504 has no invoice
+      await s.sql([
+        [wireTable('wire_transfers_fixup')],
+        ...([[501, invoice, 200, 'B'], [502, invoice, 100, 'A again'], [503, invoice, 300, 'C'], [504, 99999, 400, 'D']] as any[])
+          .map(v => [`INSERT INTO wire_transfers_fixup (id, invoice_id, amount, transfer_date, bank_reference) VALUES (?, ?, ?, '2026-01-12', ?)`, v] as [string, any[]]),
+      ]);
+      const expected = [[100, 'A', 'g1'], [200, 'B', null], [300, 'C', null]];
+      assert.deepEqual(await wires(), expected);
+      await s.kill();
+      await s.start();
+      assert.deepEqual(await wires(), expected);
+    });
+
     test('every GET address without an id answers without a server error (found in the code)', { timeout: 300_000 }, async () => {
       const src = (f: string) => fs.readFileSync(path.join(serverSrc, f), 'utf8');
       const index = src('index.ts');

@@ -2158,8 +2158,10 @@ export async function initializeDatabase() {
   // of tables pointing at it, so dropping the temp table left wire_transfers
   // and payments referencing a table that no longer exists. Harmless while
   // foreign keys were off; fatal now that they are enforced.
+  // The new table is filled beside the old one and swapped in, all in one
+  // transaction: a failure leaves the old table and its rows where they were.
   for (const [table, createSql] of [
-    ['wire_transfers', `CREATE TABLE wire_transfers (
+    ['wire_transfers', `CREATE TABLE wire_transfers_rebuild (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       invoice_id INTEGER NOT NULL,
       amount REAL NOT NULL,
@@ -2175,12 +2177,14 @@ export async function initializeDatabase() {
       fx_rate REAL,
       eur_amount REAL,
       currency TEXT,
+      split_group TEXT,
+      split_total REAL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT,
       FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL
     )`],
-    ['payments', `CREATE TABLE payments (
+    ['payments', `CREATE TABLE payments_rebuild (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       invoice_id INTEGER NOT NULL,
       amount REAL NOT NULL,
@@ -2197,24 +2201,73 @@ export async function initializeDatabase() {
       FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE RESTRICT
     )`],
   ] as Array<[string, string]>) {
+    const columnsOf = (t: string) => db.prepare(`PRAGMA table_info(${t})`).all() as any[];
     try {
       const info = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table) as any;
-      if (!info?.sql || !info.sql.includes('invoices_old')) continue;
-
-      const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as any[]).map(c => c.name).join(', ');
-      db.exec(`PRAGMA foreign_keys = OFF`, true);
-      db.exec(`ALTER TABLE ${table} RENAME TO ${table}_fixup`, true);
-      db.exec(createSql, true);
-      db.exec(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM ${table}_fixup`, true);
-      db.exec(`DROP TABLE ${table}_fixup`, true);
-      db.exec(`PRAGMA foreign_keys = ON`, true);
-      db.saveToDisk();
-      console.log(`[db] Repaired dangling invoices_old reference on ${table}`);
+      if (info?.sql?.includes('invoices_old')) {
+        db.exec(`PRAGMA foreign_keys = OFF`, true); // has no effect inside a transaction
+        db.transaction(() => {
+          db.exec(`DROP TABLE IF EXISTS ${table}_rebuild`, true);
+          db.exec(createSql, true);
+          // A column added to the table later but not to the definition above is carried over too
+          const known = new Set(columnsOf(`${table}_rebuild`).map(c => c.name));
+          for (const c of columnsOf(table)) {
+            if (!known.has(c.name)) db.exec(`ALTER TABLE ${table}_rebuild ADD COLUMN ${c.name} ${c.type}`, true);
+          }
+          const cols = columnsOf(table).map(c => c.name).join(', ');
+          db.exec(`INSERT INTO ${table}_rebuild (${cols}) SELECT ${cols} FROM ${table}`, true);
+          db.exec(`DROP TABLE ${table}`, true);
+          db.exec(`ALTER TABLE ${table}_rebuild RENAME TO ${table}`, true);
+        })();
+        db.saveToDisk();
+        console.log(`[db] Repaired dangling invoices_old reference on ${table}`);
+      }
     } catch (err: any) {
       console.error(`[db] Failed to repair ${table}: ${err?.message || err}`);
+    } finally {
+      try { db.exec(`PRAGMA foreign_keys = ON`, true); } catch { /* ignore */ }
+    }
+
+    // An earlier version of this repair (22 Dec 2026 – 1 Jan 2027) could stop
+    // half way, leaving the rows in <table>_fixup and the real table empty:
+    // put them back. A row entered again by hand since then is not doubled; a
+    // row whose invoice is gone stays in <table>_fixup.
+    try {
+      const fixup = `${table}_fixup`;
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(fixup)) continue;
+      const dateCol = table === 'payments' ? 'payment_date' : 'transfer_date';
+      let restored = 0, already = 0, left = 0;
+      db.exec(`PRAGMA foreign_keys = OFF`, true); // the fixup table still points at invoices_old
+      db.transaction(() => {
+        const present = new Set(columnsOf(table).map(c => c.name));
+        const cols = columnsOf(fixup).map(c => c.name).filter(c => present.has(c));
+        const key = (r: any) => `${r.invoice_id}|${r.amount}|${r[dateCol]}`;
+        const current = db.prepare(`SELECT id, invoice_id, amount, ${dateCol} FROM ${table}`).all() as any[];
+        const entered = new Set(current.map(key));
+        const ids = new Set(current.map(r => Number(r.id)));
+        for (const row of db.prepare(`SELECT * FROM ${fixup} ORDER BY id`).all() as any[]) {
+          if (!db.prepare('SELECT 1 FROM invoices WHERE id = ?').get(row.invoice_id)) { left++; continue; }
+          if (entered.has(key(row))) already++;
+          else {
+            const use = ids.has(Number(row.id)) ? cols.filter(c => c !== 'id') : cols; // id taken → a new one
+            const r = db.prepare(`INSERT INTO ${table} (${use.join(', ')}) VALUES (${use.map(() => '?').join(', ')})`).run(...use.map(c => row[c]));
+            ids.add(Number(r.lastInsertRowid));
+            restored++;
+          }
+          db.prepare(`DELETE FROM ${fixup} WHERE id = ?`).run(row.id);
+        }
+        if (!left) db.exec(`DROP TABLE ${fixup}`, true);
+      })();
+      db.saveToDisk();
+      if (restored || already || left) console.log(`[db] ${fixup}: ${restored} row(s) put back in ${table}, ${already} already entered again, ${left} without an invoice left there`);
+    } catch (err: any) {
+      console.error(`[db] Failed to put back the rows of ${table}_fixup: ${err?.message || err}`);
+    } finally {
       try { db.exec(`PRAGMA foreign_keys = ON`, true); } catch { /* ignore */ }
     }
   }
+  // The index goes with a rebuilt table
+  try { db.exec(`CREATE INDEX IF NOT EXISTS idx_wire_transfers_split ON wire_transfers(split_group)`); } catch (e) { migrationNote(e); }
 
   // One-off sweep of rows orphaned while foreign keys were silently disabled
   // (sql.js export() resets the pragma — see enableForeignKeys). Cascades work
