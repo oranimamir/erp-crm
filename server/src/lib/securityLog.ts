@@ -11,7 +11,7 @@ export type SecurityEvent =
   | 'login' | 'login_failed' | 'code_failed' | 'code_locked' | 'logout_all'
   | 'password_changed' | 'user_created' | 'user_invited' | 'user_updated' | 'user_deleted' | 'user_signed_out'
   | 'backup_download' | 'data_export' | 'service_key_used' | 'archive_purged'
-  | 'personal_data_search' | 'personal_data_anonymised' | 'ai_question';
+  | 'personal_data_search' | 'personal_data_anonymised' | 'ai_question' | 'stock_email_refused';
 
 export const SECURITY_LOG_KEEP_DAYS = 730;
 

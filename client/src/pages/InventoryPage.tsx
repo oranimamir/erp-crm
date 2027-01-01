@@ -964,8 +964,8 @@ function WarehouseStockTab() {
   const handleCheckEmail = async () => {
     setCheckingEmail(true);
     try {
-      await api.post('/warehouse-stock/check-email');
-      addToast('Email check complete', 'success');
+      const res = await api.post('/warehouse-stock/check-email');
+      addToast(res.data?.message || 'Email check complete', 'success');
       fetchData();
     } catch (err: any) {
       addToast(err.response?.data?.error || 'Email check failed', 'error');

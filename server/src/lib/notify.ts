@@ -1,7 +1,7 @@
 import { Resend } from 'resend';
 import db from '../database.js';
 
-export type NotifyAction = 'created' | 'updated' | 'deleted' | 'status changed' | 'logged in';
+export type NotifyAction = 'refused' | 'created' | 'updated' | 'deleted' | 'status changed' | 'logged in';
 
 export interface NotifyPayload {
   action: NotifyAction;

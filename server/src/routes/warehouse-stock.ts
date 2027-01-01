@@ -126,8 +126,10 @@ router.post('/check-email', async (_req: Request, res: Response) => {
     return;
   }
   try {
-    await checkEmailForStockUpdates();
-    res.json({ message: 'Email check complete' });
+    const { imported, refused } = await checkEmailForStockUpdates();
+    const parts = [`${imported} stock file${imported === 1 ? '' : 's'} imported`];
+    if (refused) parts.push(`${refused} refused — see User Management → Security log`);
+    res.json({ message: `Email check complete: ${parts.join(', ')}`, imported, refused });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

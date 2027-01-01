@@ -29,6 +29,7 @@ const LABELS: Record<string, string> = {
   backup_download: 'Backup downloaded',
   data_export: 'Data exported',
   ai_question: 'Ask AI question',
+  stock_email_refused: 'Stock email refused',
   service_key_used: 'Budget API key',
   archive_purged: 'Archive cleaned',
   personal_data_search: 'Personal data search',
